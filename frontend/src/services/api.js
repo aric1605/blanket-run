@@ -132,6 +132,12 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         method: 'PATCH',
         body: JSON.stringify(updates),
       }),
+    cancelClaim: (id, options) =>
+      apiRequest(`/claims/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'CANCELLED' }),
+      }),
   }
 }
 
@@ -150,4 +156,5 @@ export const {
   getClaims,
   createClaim,
   updateClaim,
+  cancelClaim,
 } = defaultClient

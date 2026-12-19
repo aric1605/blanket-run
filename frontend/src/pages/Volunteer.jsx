@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import ClaimCancelAction from '../components/claims/ClaimCancelAction'
 import {
   createClaim,
   getClaims,
@@ -114,6 +115,7 @@ function Volunteer() {
   const [isClaimsLoading, setIsClaimsLoading] = useState(false)
   const [isSubmittingClaim, setIsSubmittingClaim] = useState(false)
   const [updatingClaimId, setUpdatingClaimId] = useState(null)
+  const [cancellingClaimId, setCancellingClaimId] = useState(null)
 
   const [message, setMessage] = useState('')
   const [messageType, setMessageType] = useState('success')
@@ -141,70 +143,85 @@ function Volunteer() {
     }
   }
 
-  const loadClaimsFor = useCallback(async (name, { silent = false } = {}) => {
-    const trimmedName = (name || '').trim()
-    const requestId = claimsRequestIdRef.current + 1
-    claimsRequestIdRef.current = requestId
+  const loadClaimsFor = useCallback(
+    async (name, { silent = false, suppressError = false } = {}) => {
+      const trimmedName = (name || '').trim()
+      const requestId = claimsRequestIdRef.current + 1
+      claimsRequestIdRef.current = requestId
 
-    if (!trimmedName) {
-      if (isMountedRef.current) {
-        setClaims([])
-        setIsClaimsLoading(false)
+      if (!trimmedName) {
+        if (isMountedRef.current) {
+          setClaims([])
+          setIsClaimsLoading(false)
+        }
+        return true
       }
-      return
-    }
 
-    if (!silent) {
-      setIsClaimsLoading(true)
-    }
+      if (!silent) {
+        setIsClaimsLoading(true)
+      }
 
-    try {
-      const data = await getClaims(trimmedName)
-      if (!isMountedRef.current || requestId !== claimsRequestIdRef.current) {
-        return
+      try {
+        const data = await getClaims(trimmedName)
+        if (!isMountedRef.current || requestId !== claimsRequestIdRef.current) {
+          return true
+        }
+        setClaims(Array.isArray(data?.claims) ? data.claims : [])
+        return true
+      } catch (err) {
+        if (!isMountedRef.current || requestId !== claimsRequestIdRef.current) {
+          return true
+        }
+        if (!suppressError) {
+          showMessage(err.message || 'Failed to load your claims.', 'error')
+        }
+        return false
+      } finally {
+        if (isMountedRef.current && requestId === claimsRequestIdRef.current) {
+          setIsClaimsLoading(false)
+        }
       }
-      setClaims(Array.isArray(data?.claims) ? data.claims : [])
-    } catch (err) {
-      if (!isMountedRef.current || requestId !== claimsRequestIdRef.current) {
-        return
-      }
-      showMessage(err.message || 'Failed to load your claims.', 'error')
-    } finally {
-      if (isMountedRef.current && requestId === claimsRequestIdRef.current) {
-        setIsClaimsLoading(false)
-      }
-    }
-  }, [])
+    },
+    []
+  )
 
-  const loadSharedData = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingSharedRef.current) return
-    isFetchingSharedRef.current = true
-    if (!silent) {
-      setIsLoading(true)
-    }
-
-    try {
-      const [needsData, stockData] = await Promise.all([getNeeds(), getStock()])
-      if (!isMountedRef.current) return
-      setNeeds(Array.isArray(needsData?.needs) ? needsData.needs : [])
-      setStock(Array.isArray(stockData?.stock) ? stockData.stock : [])
-    } catch (err) {
-      if (!isMountedRef.current) return
-      showMessage(err.message || 'Failed to load needs and stock.', 'error')
-    } finally {
-      isFetchingSharedRef.current = false
-      if (isMountedRef.current) {
-        setIsLoading(false)
+  const loadSharedData = useCallback(
+    async ({ silent = false, suppressError = false } = {}) => {
+      if (isFetchingSharedRef.current) return true
+      isFetchingSharedRef.current = true
+      if (!silent) {
+        setIsLoading(true)
       }
-    }
-  }, [])
+
+      try {
+        const [needsData, stockData] = await Promise.all([getNeeds(), getStock()])
+        if (!isMountedRef.current) return true
+        setNeeds(Array.isArray(needsData?.needs) ? needsData.needs : [])
+        setStock(Array.isArray(stockData?.stock) ? stockData.stock : [])
+        return true
+      } catch (err) {
+        if (!isMountedRef.current) return true
+        if (!suppressError) {
+          showMessage(err.message || 'Failed to load needs and stock.', 'error')
+        }
+        return false
+      } finally {
+        isFetchingSharedRef.current = false
+        if (isMountedRef.current) {
+          setIsLoading(false)
+        }
+      }
+    },
+    []
+  )
 
   const refreshAll = useCallback(
-    async ({ silent = false } = {}) => {
-      await Promise.all([
-        loadSharedData({ silent }),
-        loadClaimsFor(volunteerNameRef.current, { silent }),
+    async ({ silent = false, suppressError = false } = {}) => {
+      const [sharedOk, claimsOk] = await Promise.all([
+        loadSharedData({ silent, suppressError }),
+        loadClaimsFor(volunteerNameRef.current, { silent, suppressError }),
       ])
+      return sharedOk && claimsOk
     },
     [loadSharedData, loadClaimsFor]
   )
@@ -406,7 +423,7 @@ function Volunteer() {
   }
 
   async function updateClaimStatus(claimId, newStatus) {
-    if (updatingClaimId) return
+    if (updatingClaimId || cancellingClaimId === claimId) return
 
     const claim = claims.find((item) => item.id === claimId)
     if (!claim) return
@@ -435,6 +452,41 @@ function Volunteer() {
     } finally {
       setUpdatingClaimId(null)
     }
+  }
+
+  function handleCancellingChange(claimId, isPending) {
+    setCancellingClaimId((current) =>
+      isPending ? claimId : current === claimId ? null : current
+    )
+  }
+
+  async function handleClaimCancelled(updatedClaim) {
+    const refreshed = await refreshAll({ silent: true, suppressError: true })
+    if (refreshed) {
+      showMessage(
+        `Claim cancelled (${updatedClaim.id}). ${updatedClaim.quantity} ${updatedClaim.item} released back to ${updatedClaim.collectionPoint}.`
+      )
+    } else {
+      showMessage(
+        `Claim cancelled (${updatedClaim.id}). ${updatedClaim.quantity} ${updatedClaim.item} released back to ${updatedClaim.collectionPoint}, but refreshing the latest data failed. Please click Refresh Data.`
+      )
+    }
+  }
+
+  async function handleClaimCancelError(err) {
+    const refreshed = await refreshAll({ silent: true, suppressError: true })
+    const baseMessage =
+      err.status === 409
+        ? refreshed
+          ? `${err.message} Latest claim status has been refreshed.`
+          : err.message
+        : err.message || 'Failed to cancel claim.'
+    showMessage(
+      refreshed
+        ? baseMessage
+        : `${baseMessage} (Automatic refresh failed; please click Refresh Data.)`,
+      'error'
+    )
   }
 
   return (
@@ -708,14 +760,33 @@ function Volunteer() {
                     </td>
                     <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>
                       {claim.status === 'CLAIMED' && (
-                        <button
-                          type="button"
-                          style={styles.secondaryButton}
-                          onClick={() => updateClaimStatus(claim.id, 'PICKED_UP')}
-                          disabled={updatingClaimId === claim.id}
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: '8px',
+                            alignItems: 'flex-start',
+                          }}
                         >
-                          {updatingClaimId === claim.id ? 'Updating...' : 'Mark Picked Up'}
-                        </button>
+                          <button
+                            type="button"
+                            style={styles.secondaryButton}
+                            onClick={() => updateClaimStatus(claim.id, 'PICKED_UP')}
+                            disabled={
+                              updatingClaimId === claim.id ||
+                              cancellingClaimId === claim.id
+                            }
+                          >
+                            {updatingClaimId === claim.id ? 'Updating...' : 'Mark Picked Up'}
+                          </button>
+                          <ClaimCancelAction
+                            claim={claim}
+                            disabled={updatingClaimId === claim.id}
+                            onCancellingChange={handleCancellingChange}
+                            onCancelled={handleClaimCancelled}
+                            onError={handleClaimCancelError}
+                          />
+                        </div>
                       )}
                       {claim.status === 'PICKED_UP' && (
                         <button
@@ -730,6 +801,11 @@ function Volunteer() {
                       {claim.status === 'DELIVERED' && (
                         <span style={{ color: '#166534', fontWeight: 600 }}>
                           Completed
+                        </span>
+                      )}
+                      {claim.status === 'CANCELLED' && (
+                        <span style={{ color: '#475569', fontWeight: 600 }}>
+                          Cancelled
                         </span>
                       )}
                     </td>

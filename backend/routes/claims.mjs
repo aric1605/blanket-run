@@ -22,7 +22,7 @@ import {
 } from "../utils/validation.mjs";
 
 const ALLOWED_PATCH_FIELDS = new Set(["status"]);
-const SUPPORTED_TRANSITIONS = new Set(["PICKED_UP", "DELIVERED"]);
+const SUPPORTED_TRANSITIONS = new Set(["PICKED_UP", "DELIVERED", "CANCELLED"]);
 
 function generateClaimId() {
   return `claim-${randomBytes(4).toString("hex")}`;
@@ -283,7 +283,7 @@ export async function updateClaim({ event, params }) {
   if (!SUPPORTED_TRANSITIONS.has(nextStatus)) {
     return badRequest(
       "INVALID_STATUS_TRANSITION",
-      `Transition to '${nextStatus}' is not supported. Supported transitions: PICKED_UP, DELIVERED.`
+      `Transition to '${nextStatus}' is not supported. Supported transitions: PICKED_UP, DELIVERED, CANCELLED.`
     );
   }
 
@@ -329,6 +329,138 @@ export async function updateClaim({ event, params }) {
         `Cannot mark claim as PICKED_UP from status '${latestRes.Item.status}'.`
       );
     }
+  }
+
+  if (nextStatus === "CANCELLED") {
+    const existingRes = await docClient.send(
+      new GetCommand({ TableName: TABLES.CLAIMS, Key: { id } })
+    );
+    const existing = existingRes.Item;
+    if (!existing) {
+      return notFound("CLAIM_NOT_FOUND", `Claim '${id}' was not found.`);
+    }
+    if (existing.status !== "CLAIMED") {
+      return conflict(
+        "INVALID_STATUS_TRANSITION",
+        `Cannot cancel claim from status '${existing.status}'. Only CLAIMED claims can be cancelled.`
+      );
+    }
+
+    try {
+      await docClient.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: TABLES.CLAIMS,
+                Key: { id },
+                UpdateExpression:
+                  "SET #status = :nextStatus, #cancelledAt = :now, #updatedAt = :now",
+                ConditionExpression:
+                  "attribute_exists(#id) AND #status = :expectedStatus",
+                ExpressionAttributeNames: {
+                  "#id": "id",
+                  "#status": "status",
+                  "#cancelledAt": "cancelledAt",
+                  "#updatedAt": "updatedAt",
+                },
+                ExpressionAttributeValues: {
+                  ":nextStatus": "CANCELLED",
+                  ":expectedStatus": "CLAIMED",
+                  ":now": now,
+                },
+              },
+            },
+            {
+              Update: {
+                TableName: TABLES.STOCK,
+                Key: { id: existing.stockId },
+                UpdateExpression:
+                  "SET #availableQuantity = #availableQuantity + :qty, #updatedAt = :now",
+                ConditionExpression:
+                  "attribute_exists(#id) AND #item = :item AND #availableQuantity >= :zero",
+                ExpressionAttributeNames: {
+                  "#id": "id",
+                  "#availableQuantity": "availableQuantity",
+                  "#item": "item",
+                  "#updatedAt": "updatedAt",
+                },
+                ExpressionAttributeValues: {
+                  ":qty": existing.quantity,
+                  ":zero": 0,
+                  ":item": existing.item,
+                  ":now": now,
+                },
+              },
+            },
+            {
+              Update: {
+                TableName: TABLES.NEEDS,
+                Key: { id: existing.needId },
+                UpdateExpression:
+                  "SET #allocatedQuantity = #allocatedQuantity - :qty, #remainingQuantity = #remainingQuantity + :qty, #updatedAt = :now",
+                ConditionExpression:
+                  "attribute_exists(#id) AND #allocatedQuantity >= :qty AND #remainingQuantity >= :zero AND #item = :item",
+                ExpressionAttributeNames: {
+                  "#id": "id",
+                  "#allocatedQuantity": "allocatedQuantity",
+                  "#remainingQuantity": "remainingQuantity",
+                  "#item": "item",
+                  "#updatedAt": "updatedAt",
+                },
+                ExpressionAttributeValues: {
+                  ":qty": existing.quantity,
+                  ":zero": 0,
+                  ":item": existing.item,
+                  ":now": now,
+                },
+              },
+            },
+          ],
+        })
+      );
+    } catch (err) {
+      if (!isTransactionConflict(err)) {
+        throw err;
+      }
+
+      const reasons = err.CancellationReasons || [];
+      if (reasons[0]?.Code === "ConditionalCheckFailed") {
+        const latestRes = await docClient.send(
+          new GetCommand({ TableName: TABLES.CLAIMS, Key: { id } })
+        );
+        if (!latestRes.Item) {
+          return notFound("CLAIM_NOT_FOUND", `Claim '${id}' was not found.`);
+        }
+        return conflict(
+          "INVALID_STATUS_TRANSITION",
+          `Cannot cancel claim from status '${latestRes.Item.status}'. Only CLAIMED claims can be cancelled.`
+        );
+      }
+      if (reasons[1]?.Code === "ConditionalCheckFailed") {
+        return conflict(
+          "STOCK_CONFLICT",
+          "Associated stock record could not be restored because it is missing or changed."
+        );
+      }
+      if (reasons[2]?.Code === "ConditionalCheckFailed") {
+        return conflict(
+          "NEED_CONFLICT",
+          "Associated need record could not be restored safely."
+        );
+      }
+      return conflict(
+        "CONFLICT",
+        "Cancellation could not be completed due to a concurrent update. Please retry."
+      );
+    }
+
+    return ok({
+      ...existing,
+      status: "CANCELLED",
+      cancelledAt: now,
+      updatedAt: now,
+    });
   }
 
   // Delivery requires a transaction: transition claim conditionally and ADD deliveredQuantity to need.

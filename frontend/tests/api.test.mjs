@@ -72,6 +72,11 @@ describe('frontend API service (createApiClient)', () => {
 
     await client.getHealth()
     assert.equal(calls[7].url, 'https://example.execute-api.ap-south-1.amazonaws.com/health')
+
+    await client.cancelClaim('claim-1')
+    assert.equal(calls[8].url, 'https://example.execute-api.ap-south-1.amazonaws.com/claims/claim-1')
+    assert.equal(calls[8].options.method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[8].options.body), { status: 'CANCELLED' })
   })
 
   it('throws MISSING_API_URL when base URL is not configured', async () => {

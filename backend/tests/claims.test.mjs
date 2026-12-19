@@ -523,7 +523,7 @@ describe("PATCH /claims/{id}", () => {
     assert.equal(JSON.parse(res.body).error.code, "NEED_NOT_FOUND");
   });
 
-  it("rejects unsupported transitions (CLAIMED, CANCELLED), unknown status, and disallowed fields with 400", async () => {
+  it("rejects unsupported transitions (CLAIMED), unknown status, and disallowed fields with 400", async () => {
     const sendMock = mock.method(docClient, "send", async () => {
       throw new Error("Should not call DynamoDB");
     });
@@ -533,12 +533,156 @@ describe("PATCH /claims/{id}", () => {
       { quantity: 5 },
       { status: "UNKNOWN" },
       { status: "CLAIMED" },
-      { status: "CANCELLED" },
     ];
     for (const body of badBodies) {
       const res = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", body));
       assert.equal(res.statusCode, 400);
     }
     assert.equal(sendMock.mock.callCount(), 0);
+  });
+
+  it("cancels a CLAIMED claim in a 3-item transaction restoring stock and need quantities", async () => {
+    let txCmd;
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) return { Item: { ...claimed } };
+      if (command instanceof TransactWriteCommand) {
+        txCmd = command;
+        return {};
+      }
+      throw new Error("Unexpected command");
+    });
+
+    const res = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", { status: "CANCELLED" }));
+    assert.equal(res.statusCode, 200);
+    assert.equal(txCmd.input.TransactItems.length, 3);
+
+    const [claimTx, stockTx, needTx] = txCmd.input.TransactItems;
+    assert.equal(claimTx.Update.TableName, TABLES.CLAIMS);
+    assertAllExpressionTokensUsed(claimTx.Update);
+    assert.equal(claimTx.Update.ExpressionAttributeValues[":expectedStatus"], "CLAIMED");
+    assert.equal(claimTx.Update.ExpressionAttributeValues[":nextStatus"], "CANCELLED");
+
+    assert.equal(stockTx.Update.TableName, TABLES.STOCK);
+    assertAllExpressionTokensUsed(stockTx.Update);
+    assert.equal(stockTx.Update.Key.id, "stock-2b7d44");
+    assert.ok(stockTx.Update.UpdateExpression.includes("#availableQuantity + :qty"));
+    assert.ok(stockTx.Update.ConditionExpression.includes("#item = :item"));
+    assert.ok(stockTx.Update.ConditionExpression.includes("#availableQuantity >= :zero"));
+    assert.equal(stockTx.Update.ExpressionAttributeValues[":zero"], 0);
+    assert.equal(stockTx.Update.ExpressionAttributeValues[":qty"], 10);
+
+    assert.equal(needTx.Update.TableName, TABLES.NEEDS);
+    assertAllExpressionTokensUsed(needTx.Update);
+    assert.equal(needTx.Update.Key.id, "need-9f3a1c");
+    assert.ok(needTx.Update.UpdateExpression.includes("#allocatedQuantity - :qty"));
+    assert.ok(needTx.Update.UpdateExpression.includes("#remainingQuantity + :qty"));
+    assert.ok(needTx.Update.ConditionExpression.includes("#allocatedQuantity >= :qty"));
+    assert.ok(needTx.Update.ConditionExpression.includes("#remainingQuantity >= :zero"));
+    assert.equal(needTx.Update.ExpressionAttributeValues[":zero"], 0);
+    assert.ok(needTx.Update.ConditionExpression.includes("#item = :item"));
+    assert.equal(needTx.Update.UpdateExpression.includes("deliveredQuantity"), false);
+    assert.equal(needTx.Update.UpdateExpression.includes("status"), false);
+
+    const body = JSON.parse(res.body);
+    assert.equal(body.status, "CANCELLED");
+    assert.ok(body.cancelledAt);
+    assert.equal(body.updatedAt, body.cancelledAt);
+  });
+
+  it("rejects cancellation for missing claim (404) and non-CLAIMED statuses (409)", async () => {
+    mock.method(docClient, "send", async () => ({ Item: undefined }));
+    const res404 = await handler(makeEvent("PATCH", "/claims/claim-missing", { status: "CANCELLED" }));
+    assert.equal(res404.statusCode, 404);
+    assert.equal(JSON.parse(res404.body).error.code, "CLAIM_NOT_FOUND");
+
+    for (const status of ["PICKED_UP", "DELIVERED", "CANCELLED"]) {
+      mock.restoreAll();
+      mock.method(docClient, "send", async (command) => {
+        assert.ok(command instanceof GetCommand);
+        return { Item: { ...claimed, status } };
+      });
+      const res409 = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", { status: "CANCELLED" }));
+      assert.equal(res409.statusCode, 409, `Status ${status} should reject cancellation with 409`);
+      assert.equal(JSON.parse(res409.body).error.code, "INVALID_STATUS_TRANSITION");
+    }
+  });
+
+  it("prevents duplicate restoration and blocks pickup/delivery after cancellation", async () => {
+    const db = {
+      need: {
+        id: "need-9f3a1c",
+        item: "BLANKETS",
+        quantity: 40,
+        allocatedQuantity: 10,
+        remainingQuantity: 30,
+        deliveredQuantity: 0,
+      },
+      stock: {
+        id: "stock-2b7d44",
+        item: "BLANKETS",
+        quantity: 30,
+        availableQuantity: 20,
+      },
+      claim: { ...claimed },
+    };
+
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) return { Item: { ...db.claim } };
+      if (command instanceof UpdateCommand) {
+        if (db.claim.status !== "CLAIMED") throw makeConditionalError();
+        db.claim.status = "PICKED_UP";
+        return { Attributes: { ...db.claim } };
+      }
+      if (command instanceof TransactWriteCommand) {
+        const [first] = command.input.TransactItems;
+        if (first.Update.ExpressionAttributeValues[":nextStatus"] === "CANCELLED") {
+          if (db.claim.status !== "CLAIMED") {
+            throw makeTransactionCanceled(["ConditionalCheckFailed", "None", "None"]);
+          }
+          db.claim.status = "CANCELLED";
+          db.stock.availableQuantity += db.claim.quantity;
+          db.need.allocatedQuantity -= db.claim.quantity;
+          db.need.remainingQuantity += db.claim.quantity;
+          return {};
+        }
+        throw makeTransactionCanceled(["ConditionalCheckFailed", "None"]);
+      }
+      throw new Error("Unexpected command");
+    });
+
+    const first = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", { status: "CANCELLED" }));
+    const second = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", { status: "CANCELLED" }));
+    const pickupAfter = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", { status: "PICKED_UP" }));
+    const deliverAfter = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", { status: "DELIVERED" }));
+
+    assert.equal(first.statusCode, 200);
+    assert.equal(second.statusCode, 409);
+    assert.equal(pickupAfter.statusCode, 409);
+    assert.equal(deliverAfter.statusCode, 409);
+
+    assert.equal(db.claim.status, "CANCELLED");
+    assert.equal(db.stock.availableQuantity, 30);
+    assert.equal(db.need.allocatedQuantity, 0);
+    assert.equal(db.need.remainingQuantity, 40);
+    assert.equal(db.need.deliveredQuantity, 0);
+  });
+
+  it("maps cancellation transaction failure reasons to specific 409 error codes", async () => {
+    const cases = [
+      { codes: ["None", "ConditionalCheckFailed", "None"], code: "STOCK_CONFLICT" },
+      { codes: ["None", "None", "ConditionalCheckFailed"], code: "NEED_CONFLICT" },
+      { codes: ["TransactionConflict", "None", "None"], code: "CONFLICT" },
+    ];
+
+    for (const c of cases) {
+      mock.restoreAll();
+      mock.method(docClient, "send", async (command) => {
+        if (command instanceof GetCommand) return { Item: { ...claimed } };
+        throw makeTransactionCanceled(c.codes);
+      });
+      const res = await handler(makeEvent("PATCH", "/claims/claim-71e0ab", { status: "CANCELLED" }));
+      assert.equal(res.statusCode, 409);
+      assert.equal(JSON.parse(res.body).error.code, c.code);
+    }
   });
 });
