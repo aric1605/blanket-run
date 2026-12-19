@@ -78,6 +78,19 @@ export const handler = async (event, context) => {
         "Missing HTTP method in request event (expected HTTP API payload format 2.0)."
       );
     }
+    if (method === "OPTIONS") {
+    return {
+        statusCode: 200,
+        headers: {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin":
+            "https://blanket-run-z33xul.amplify.app",
+        "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+        },
+        body: JSON.stringify({ message: "CORS preflight successful" }),
+    };
+    }
 
     const pathSegments = path === "/" ? [] : path.split("/").filter(Boolean);
 
