@@ -220,6 +220,39 @@ export function createApiClient({
       const queryString = search.toString()
       return apiRequest(`/recommendations/deliveries${queryString ? `?${queryString}` : ''}`, options)
     },
+
+    // SNS EXTERNAL NOTIFICATION PREFERENCES (Phase 16)
+    getNotificationPreferences: (options) =>
+      apiRequest('/notifications/preferences', options),
+    updateNotificationPreferences: (payload, options) =>
+      apiRequest('/notifications/preferences', {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    subscribeExternalNotifications: (payload, options) =>
+      apiRequest('/notifications/subscriptions', {
+        ...options,
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    unsubscribeExternalNotifications: (options) =>
+      apiRequest('/notifications/subscriptions', {
+        ...options,
+        method: 'DELETE',
+      }),
+
+    // IMPACT ANALYTICS (Phase 17)
+    getImpactAnalytics: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/analytics/impact${queryString ? `?${queryString}` : ''}`, options)
+    },
     setAuthTokenProvider: (provider) => {
       tokenProvider = typeof provider === 'function' ? provider : null
     },
@@ -254,4 +287,9 @@ export const {
   markNotificationRead,
   getMatchRecommendations,
   getDeliveryRecommendations,
+  getNotificationPreferences,
+  updateNotificationPreferences,
+  subscribeExternalNotifications,
+  unsubscribeExternalNotifications,
+  getImpactAnalytics,
 } = defaultClient

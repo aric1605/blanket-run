@@ -133,6 +133,39 @@ describe('frontend API service (createApiClient)', () => {
       calls[16].url,
       'https://example.execute-api.ap-south-1.amazonaws.com/recommendations/deliveries?item=FOOD&limit=5&lat=28.61&lng=77.2'
     )
+
+    await client.getNotificationPreferences()
+    assert.equal(
+      calls[17].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/preferences'
+    )
+
+    await client.updateNotificationPreferences({ emailEnabled: false, categories: ['URGENT_NEED'] })
+    assert.equal(calls[18].options.method, 'PATCH')
+    assert.equal(
+      calls[18].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/preferences'
+    )
+
+    await client.subscribeExternalNotifications({ email: 'a@example.org', consentGiven: true })
+    assert.equal(calls[19].options.method, 'POST')
+    assert.equal(
+      calls[19].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/subscriptions'
+    )
+
+    await client.unsubscribeExternalNotifications()
+    assert.equal(calls[20].options.method, 'DELETE')
+    assert.equal(
+      calls[20].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/subscriptions'
+    )
+
+    await client.getImpactAnalytics({ item: 'BLANKETS', startDate: '2026-12-01', endDate: '' })
+    assert.equal(
+      calls[21].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/analytics/impact?item=BLANKETS&startDate=2026-12-01'
+    )
   })
 
   it('throws MISSING_API_URL when base URL is not configured', async () => {

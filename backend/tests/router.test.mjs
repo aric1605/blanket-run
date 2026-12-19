@@ -58,6 +58,7 @@ describe("db and utils foundation", () => {
       CLAIMS: "BlanketRun-Claims",
       ACTIVITY: "BlanketRun-Activity",
       NOTIFICATIONS: "BlanketRun-Notifications",
+      NOTIFICATION_PREFERENCES: "BlanketRun-NotificationPreferences",
     });
     assert.ok(Object.isFrozen(TABLES));
     assert.throws(() => {

@@ -16,6 +16,11 @@ import {
   isAdmin,
   requireAuth,
 } from "../utils/auth.mjs";
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  getStockLevelStatus,
+} from "../utils/inventoryIntelligence.mjs";
+import { publishExternalNotificationForEvent } from "../utils/sns.mjs";
 import { locationsEqual, validateLocation } from "../utils/location.mjs";
 import {
   applyLocationPrivacy,
@@ -475,5 +480,24 @@ export async function updateStock({ event, params, auth }) {
       fallbackUpdated.location = newLocation;
     }
   }
-  return buildStockMutationResponse(await readStockAfterCommit(id, fallbackUpdated));
+  const readResult = await readStockAfterCommit(id, fallbackUpdated);
+  if (delta < 0) {
+    const updatedAvail = Math.max(0, Number(readResult.item.availableQuantity) || 0);
+    const prevStatus = getStockLevelStatus(existing.availableQuantity, DEFAULT_LOW_STOCK_THRESHOLD);
+    const nextStatus = getStockLevelStatus(updatedAvail, DEFAULT_LOW_STOCK_THRESHOLD);
+    if (nextStatus !== "SUFFICIENT" && nextStatus !== prevStatus) {
+      await publishExternalNotificationForEvent({
+        category: "STOCK_SHORTAGE",
+        eventId: activityEvent.id,
+        event: {
+          metadata: {
+            item: existing.item,
+            availableQuantity: updatedAvail,
+            status: nextStatus,
+          },
+        },
+      });
+    }
+  }
+  return buildStockMutationResponse(readResult);
 }

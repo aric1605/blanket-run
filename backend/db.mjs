@@ -9,6 +9,8 @@ export const TABLES = Object.freeze({
   CLAIMS: process.env.CLAIMS_TABLE || "BlanketRun-Claims",
   ACTIVITY: process.env.ACTIVITY_TABLE || "BlanketRun-Activity",
   NOTIFICATIONS: process.env.NOTIFICATIONS_TABLE || "BlanketRun-Notifications",
+  NOTIFICATION_PREFERENCES:
+    process.env.NOTIFICATION_PREFERENCES_TABLE || "BlanketRun-NotificationPreferences",
 });
 
 // Reuse one client across warm Lambda invocations.

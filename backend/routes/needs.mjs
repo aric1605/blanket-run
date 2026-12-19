@@ -17,6 +17,7 @@ import {
   requireAuth,
 } from "../utils/auth.mjs";
 import { emitNotificationsForActivityEvent } from "../utils/notifications.mjs";
+import { publishExternalNotificationForEvent } from "../utils/sns.mjs";
 import { locationsEqual, validateLocation } from "../utils/location.mjs";
 import {
   applyLocationPrivacy,
@@ -290,6 +291,13 @@ export async function createNeed({ event, auth }) {
   }
 
   await emitNotificationsForActivityEvent(activityEvent);
+  if (need.urgency === "HIGH") {
+    await publishExternalNotificationForEvent({
+      category: "URGENT_NEED",
+      eventId: activityEvent.id,
+      event: activityEvent,
+    });
+  }
   return created(withDerivedStatus(need));
 }
 

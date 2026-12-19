@@ -217,6 +217,13 @@ export function resolveAuthContext(event) {
     (typeof claims.username === "string" && claims.username.trim()) ||
     sub;
 
+  const verifiedEmail =
+    typeof claims.email === "string" && claims.email.includes("@")
+      ? claims.email.trim().toLowerCase().slice(0, 160)
+      : null;
+  const emailVerified =
+    claims.email_verified === true || claims.email_verified === "true";
+
   return {
     ok: true,
     mode,
@@ -224,6 +231,7 @@ export function resolveAuthContext(event) {
       userId: sub,
       displayName: rawDisplay.slice(0, 100),
       roles,
+      ...(verifiedEmail ? { email: verifiedEmail, emailVerified } : {}),
     },
   };
 }

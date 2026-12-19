@@ -1,7 +1,14 @@
 import { listActivity } from "./routes/activity.mjs";
+import { getImpactAnalytics } from "./routes/analytics.mjs";
 import { createClaim, listClaims, updateClaim } from "./routes/claims.mjs";
 import { getShortageInsights } from "./routes/insights.mjs";
 import { createNeed, listNeeds, updateNeed } from "./routes/needs.mjs";
+import {
+  getNotificationPreferences,
+  subscribeExternalNotifications,
+  unsubscribeExternalNotifications,
+  updateNotificationPreferences,
+} from "./routes/notificationPreferences.mjs";
 import {
   listNotifications,
   markNotificationRead,
@@ -79,9 +86,16 @@ const routes = [
   compileRoute("GET", "/insights/shortages", getShortageInsights),
   // Phase 10 (Person A): Activity history route (/activity)
   compileRoute("GET", "/activity", listActivity),
+  // Phase 16 (Person A): Static SNS notification preference/subscription routes BEFORE /:id
+  compileRoute("GET", "/notifications/preferences", getNotificationPreferences),
+  compileRoute("PATCH", "/notifications/preferences", updateNotificationPreferences),
+  compileRoute("POST", "/notifications/subscriptions", subscribeExternalNotifications),
+  compileRoute("DELETE", "/notifications/subscriptions", unsubscribeExternalNotifications),
   // Phase 12 (Person A): In-app notifications (/notifications, /notifications/:id)
   compileRoute("GET", "/notifications", listNotifications),
   compileRoute("PATCH", "/notifications/:id", markNotificationRead),
+  // Phase 17 (Person A): Impact analytics
+  compileRoute("GET", "/analytics/impact", getImpactAnalytics),
   // Phases 13–14 (Person A): Recommendations
   compileRoute("GET", "/recommendations/matches", getMatchRecommendations),
   compileRoute("GET", "/recommendations/deliveries", getDeliveryRecommendations),
@@ -106,7 +120,7 @@ export const handler = async (event, context) => {
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin":
             "https://blanket-run-z33xul.amplify.app",
-        "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+        "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization",
         },
         body: JSON.stringify({ message: "CORS preflight successful" }),
