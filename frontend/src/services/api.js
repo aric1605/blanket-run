@@ -96,6 +96,12 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         method: 'PATCH',
         body: JSON.stringify(updates),
       }),
+    closeNeed: (id, options) =>
+      apiRequest(`/needs/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify({ isClosed: true }),
+      }),
 
     // STOCK
     getStock: (options) => apiRequest('/stock', options),
@@ -150,6 +156,7 @@ export const {
   getNeeds,
   createNeed,
   updateNeed,
+  closeNeed,
   getStock,
   createStock,
   updateStock,

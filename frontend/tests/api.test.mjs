@@ -77,6 +77,11 @@ describe('frontend API service (createApiClient)', () => {
     assert.equal(calls[8].url, 'https://example.execute-api.ap-south-1.amazonaws.com/claims/claim-1')
     assert.equal(calls[8].options.method, 'PATCH')
     assert.deepEqual(JSON.parse(calls[8].options.body), { status: 'CANCELLED' })
+
+    await client.closeNeed('need-1')
+    assert.equal(calls[9].url, 'https://example.execute-api.ap-south-1.amazonaws.com/needs/need-1')
+    assert.equal(calls[9].options.method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[9].options.body), { isClosed: true })
   })
 
   it('throws MISSING_API_URL when base URL is not configured', async () => {

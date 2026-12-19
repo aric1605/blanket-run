@@ -65,6 +65,24 @@ describe("deriveNeedStatus", () => {
       deriveNeedStatus({ quantity: 40, allocatedQuantity: 0, deliveredQuantity: 0 }),
       "OPEN"
     );
+    assert.equal(
+      deriveNeedStatus({
+        quantity: 40,
+        allocatedQuantity: 10,
+        deliveredQuantity: 0,
+        isClosed: true,
+      }),
+      "CLOSED"
+    );
+    assert.equal(
+      deriveNeedStatus({
+        quantity: 40,
+        allocatedQuantity: 40,
+        deliveredQuantity: 40,
+        isClosed: true,
+      }),
+      "FULFILLED"
+    );
   });
 });
 
@@ -294,6 +312,7 @@ describe("PATCH /needs/{id}", () => {
     assert.equal(updateCmd.input.ExpressionAttributeValues[":delta"], 10);
     assert.equal(updateCmd.input.ExpressionAttributeValues[":expectedQuantity"], 40);
     assert.equal(updateCmd.input.ExpressionAttributeValues[":newQuantity"], 50);
+    assert.ok(updateCmd.input.ConditionExpression.includes("#deliveredQuantity <= :newQuantity"));
 
     const body = JSON.parse(res.body);
     assert.equal(body.quantity, 50);
@@ -381,12 +400,155 @@ describe("PATCH /needs/{id}", () => {
   });
 
   it("returns 404 NEED_NOT_FOUND on urgency-only update when item does not exist", async () => {
-    mock.method(docClient, "send", async () => {
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) return { Item: undefined };
       throw makeConditionalError();
     });
     const res = await handler(makeEvent("PATCH", "/needs/need-missing", { urgency: "LOW" }));
     assert.equal(res.statusCode, 404);
     assert.equal(JSON.parse(res.body).error.code, "NEED_NOT_FOUND");
+  });
+
+  it("closes a need conditionally with isClosed=true and preserves existing quantities", async () => {
+    let updateCmd;
+    mock.method(docClient, "send", async (command) => {
+      updateCmd = command;
+      assertAllExpressionTokensUsed(command.input);
+      return {
+        Attributes: {
+          ...baseNeed,
+          isClosed: true,
+          closedAt: command.input.ExpressionAttributeValues[":now"],
+          updatedAt: command.input.ExpressionAttributeValues[":now"],
+        },
+      };
+    });
+
+    const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { isClosed: true }));
+    assert.equal(res.statusCode, 200);
+    assert.ok(updateCmd instanceof UpdateCommand);
+    assert.equal(updateCmd.input.UpdateExpression.includes("allocatedQuantity"), false);
+    assert.equal(updateCmd.input.UpdateExpression.includes("deliveredQuantity"), false);
+    assert.equal(updateCmd.input.UpdateExpression.includes("status"), false);
+    assert.ok(updateCmd.input.ConditionExpression.includes("attribute_not_exists(#isClosed) OR #isClosed = :false"));
+
+    const body = JSON.parse(res.body);
+    assert.equal(body.isClosed, true);
+    assert.ok(body.closedAt);
+    assert.equal(body.status, "CLOSED");
+    assert.equal(body.allocatedQuantity, 10);
+  });
+
+  it("handles simultaneous closure requests idempotently using ConsistentRead and preserves original closedAt", async () => {
+    const db = { need: { ...baseNeed } };
+    let consistentReadSeen = false;
+
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof UpdateCommand) {
+        if (db.need.isClosed === true) {
+          throw makeConditionalError();
+        }
+        db.need = {
+          ...db.need,
+          isClosed: true,
+          closedAt: command.input.ExpressionAttributeValues[":now"],
+          updatedAt: command.input.ExpressionAttributeValues[":now"],
+        };
+        return { Attributes: { ...db.need } };
+      }
+      if (command instanceof GetCommand) {
+        if (command.input.ConsistentRead === true) {
+          consistentReadSeen = true;
+        }
+        return { Item: { ...db.need } };
+      }
+      throw new Error("Unexpected command");
+    });
+
+    const [res1, res2] = await Promise.all([
+      handler(makeEvent("PATCH", "/needs/need-9f3a1c", { isClosed: true })),
+      handler(makeEvent("PATCH", "/needs/need-9f3a1c", { isClosed: true })),
+    ]);
+
+    assert.equal(res1.statusCode, 200);
+    assert.equal(res2.statusCode, 200);
+    const body1 = JSON.parse(res1.body);
+    const body2 = JSON.parse(res2.body);
+    assert.equal(consistentReadSeen, true);
+    assert.equal(body1.closedAt, body2.closedAt);
+    assert.equal(body1.status, "CLOSED");
+    assert.equal(body2.status, "CLOSED");
+    assert.equal(db.need.allocatedQuantity, baseNeed.allocatedQuantity);
+    assert.equal(db.need.deliveredQuantity, baseNeed.deliveredQuantity);
+  });
+
+  it("rejects editing a need whose allocatedQuantity is below deliveredQuantity", async () => {
+    mock.method(docClient, "send", async () => ({
+      Item: { ...baseNeed, allocatedQuantity: 5, deliveredQuantity: 10 },
+    }));
+    const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));
+    assert.equal(res.statusCode, 409);
+    assert.equal(JSON.parse(res.body).error.code, "INVALID_QUANTITY_INVARIANT");
+  });
+
+  it("treats repeated closure as idempotent (200) preserving original closedAt and returns 404 when missing", async () => {
+    const originalClosedAt = "2026-12-19T11:00:00.000Z";
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) {
+        assert.equal(command.input.ConsistentRead, true);
+        return {
+          Item: { ...baseNeed, isClosed: true, closedAt: originalClosedAt },
+        };
+      }
+      throw makeConditionalError();
+    });
+    const res200 = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { isClosed: true }));
+    assert.equal(res200.statusCode, 200);
+    const body = JSON.parse(res200.body);
+    assert.equal(body.isClosed, true);
+    assert.equal(body.closedAt, originalClosedAt);
+    assert.equal(body.status, "CLOSED");
+
+    mock.restoreAll();
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) return { Item: undefined };
+      throw makeConditionalError();
+    });
+    const res404 = await handler(makeEvent("PATCH", "/needs/need-missing", { isClosed: true }));
+    assert.equal(res404.statusCode, 404);
+    assert.equal(JSON.parse(res404.body).error.code, "NEED_NOT_FOUND");
+  });
+
+  it("rejects editing quantity or urgency on a closed need with 409 NEED_CLOSED", async () => {
+    mock.method(docClient, "send", async () => ({ Item: { ...baseNeed, isClosed: true } }));
+    const qtyRes = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));
+    assert.equal(qtyRes.statusCode, 409);
+    assert.equal(JSON.parse(qtyRes.body).error.code, "NEED_CLOSED");
+
+    mock.restoreAll();
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) return { Item: { ...baseNeed, isClosed: true } };
+      throw makeConditionalError();
+    });
+    const urgRes = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { urgency: "LOW" }));
+    assert.equal(urgRes.statusCode, 409);
+    assert.equal(JSON.parse(urgRes.body).error.code, "NEED_CLOSED");
+  });
+
+  it("rejects isClosed=false and mixing isClosed with quantity or urgency with 400", async () => {
+    const sendMock = mock.method(docClient, "send", async () => {
+      throw new Error("Should not call DynamoDB");
+    });
+    for (const body of [
+      { isClosed: false },
+      { isClosed: "true" },
+      { isClosed: true, urgency: "LOW" },
+      { isClosed: true, quantity: 50 },
+    ]) {
+      const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", body));
+      assert.equal(res.statusCode, 400);
+    }
+    assert.equal(sendMock.mock.callCount(), 0);
   });
 
   it("classifies ConditionalCheckFailedException after concurrent claim as 409 INVALID_QUANTITY_REDUCTION", async () => {

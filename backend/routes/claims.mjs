@@ -116,6 +116,9 @@ export async function createClaim({ event }) {
   if (!need) {
     return notFound("NEED_NOT_FOUND", `Need '${needId}' was not found.`);
   }
+  if (need.isClosed === true) {
+    return conflict("NEED_CLOSED", "Cannot claim supplies for a closed need.");
+  }
 
   const stock = stockRes.Item;
   if (!stock) {
@@ -188,17 +191,19 @@ export async function createClaim({ event }) {
               UpdateExpression:
                 "SET #allocatedQuantity = #allocatedQuantity + :qty, #remainingQuantity = #remainingQuantity - :qty, #updatedAt = :updatedAt",
               ConditionExpression:
-                "attribute_exists(#id) AND #remainingQuantity >= :qty AND #item = :item",
+                "attribute_exists(#id) AND #remainingQuantity >= :qty AND #item = :item AND (attribute_not_exists(#isClosed) OR #isClosed = :false)",
               ExpressionAttributeNames: {
                 "#id": "id",
                 "#allocatedQuantity": "allocatedQuantity",
                 "#remainingQuantity": "remainingQuantity",
                 "#item": "item",
+                "#isClosed": "isClosed",
                 "#updatedAt": "updatedAt",
               },
               ExpressionAttributeValues: {
                 ":qty": claimQuantity,
                 ":item": requestedItem,
+                ":false": false,
                 ":updatedAt": now,
               },
             },
@@ -229,6 +234,15 @@ export async function createClaim({ event }) {
       );
     }
     if (reasons[1]?.Code === "ConditionalCheckFailed") {
+      const latestNeedRes = await docClient.send(
+        new GetCommand({ TableName: TABLES.NEEDS, Key: { id: needId } })
+      );
+      if (latestNeedRes.Item?.isClosed === true) {
+        return conflict(
+          "NEED_CLOSED",
+          "Cannot claim supplies for a closed need."
+        );
+      }
       return conflict(
         "INSUFFICIENT_REMAINING_NEED",
         "Claim quantity exceeds remaining need quantity or need item changed."

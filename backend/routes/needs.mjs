@@ -28,11 +28,14 @@ const URGENCY_RANK = Object.freeze({
   LOW: 2,
 });
 
-const ALLOWED_PATCH_FIELDS = new Set(["quantity", "urgency"]);
+const ALLOWED_PATCH_FIELDS = new Set(["quantity", "urgency", "isClosed"]);
 
 export function deriveNeedStatus(need) {
   if (need.deliveredQuantity === need.quantity) {
     return "FULFILLED";
+  }
+  if (need.isClosed === true) {
+    return "CLOSED";
   }
   if (need.allocatedQuantity === need.quantity) {
     return "FULLY_RESERVED";
@@ -164,7 +167,7 @@ export async function updateNeed({ event, params }) {
   if (keys.length === 0) {
     return badRequest(
       "NO_UPDATES",
-      "At least one of quantity or urgency must be provided."
+      "At least one of quantity, urgency, or isClosed must be provided."
     );
   }
 
@@ -172,18 +175,86 @@ export async function updateNeed({ event, params }) {
   if (disallowedKey) {
     return badRequest(
       "INVALID_FIELD",
-      `Field '${disallowedKey}' cannot be updated. Allowed fields: quantity, urgency.`
+      `Field '${disallowedKey}' cannot be updated. Allowed fields: quantity, urgency, isClosed.`
     );
   }
 
   const hasQuantity = body.quantity !== undefined;
   const hasUrgency = body.urgency !== undefined;
+  const hasIsClosed = body.isClosed !== undefined;
 
-  if (!hasQuantity && !hasUrgency) {
+  if (!hasQuantity && !hasUrgency && !hasIsClosed) {
     return badRequest(
       "NO_UPDATES",
-      "At least one of quantity or urgency must be provided."
+      "At least one of quantity, urgency, or isClosed must be provided."
     );
+  }
+
+  const now = new Date().toISOString();
+
+  // Need closure is an explicit, single-purpose update.
+  if (hasIsClosed) {
+    if (hasQuantity || hasUrgency) {
+      return badRequest(
+        "INVALID_FIELD",
+        "isClosed must be updated in a separate request without quantity or urgency."
+      );
+    }
+    if (body.isClosed !== true) {
+      return badRequest(
+        "INVALID_INPUT",
+        "isClosed must be true. Reopening closed needs is not supported."
+      );
+    }
+
+    try {
+      const updated = await docClient.send(
+        new UpdateCommand({
+          TableName: TABLES.NEEDS,
+          Key: { id },
+          UpdateExpression:
+            "SET #isClosed = :isClosed, #closedAt = :now, #updatedAt = :now",
+          ConditionExpression:
+            "attribute_exists(#id) AND (attribute_not_exists(#isClosed) OR #isClosed = :false)",
+          ExpressionAttributeNames: {
+            "#id": "id",
+            "#isClosed": "isClosed",
+            "#closedAt": "closedAt",
+            "#updatedAt": "updatedAt",
+          },
+          ExpressionAttributeValues: {
+            ":isClosed": true,
+            ":false": false,
+            ":now": now,
+          },
+          ReturnValues: "ALL_NEW",
+        })
+      );
+      return ok(withDerivedStatus(updated.Attributes));
+    } catch (err) {
+      if (err?.name !== "ConditionalCheckFailedException") {
+        throw err;
+      }
+
+      const latestResult = await docClient.send(
+        new GetCommand({
+          TableName: TABLES.NEEDS,
+          Key: { id },
+          ConsistentRead: true,
+        })
+      );
+      if (!latestResult.Item) {
+        return notFound("NEED_NOT_FOUND", `Need '${id}' was not found.`);
+      }
+      if (latestResult.Item.isClosed === true) {
+        // Idempotent closure: preserve the original closedAt timestamp.
+        return ok(withDerivedStatus(latestResult.Item));
+      }
+      return conflict(
+        "CONFLICT",
+        "Need was modified concurrently. Please retry."
+      );
+    }
   }
 
   let newQuantity;
@@ -204,8 +275,6 @@ export async function updateNeed({ event, params }) {
     newUrgency = urgencyResult.value;
   }
 
-  const now = new Date().toISOString();
-
   // Urgency-only update does not affect quantities.
   if (!hasQuantity) {
     try {
@@ -214,14 +283,17 @@ export async function updateNeed({ event, params }) {
           TableName: TABLES.NEEDS,
           Key: { id },
           UpdateExpression: "SET #urgency = :urgency, #updatedAt = :updatedAt",
-          ConditionExpression: "attribute_exists(#id)",
+          ConditionExpression:
+            "attribute_exists(#id) AND (attribute_not_exists(#isClosed) OR #isClosed = :false)",
           ExpressionAttributeNames: {
             "#id": "id",
             "#urgency": "urgency",
+            "#isClosed": "isClosed",
             "#updatedAt": "updatedAt",
           },
           ExpressionAttributeValues: {
             ":urgency": newUrgency,
+            ":false": false,
             ":updatedAt": now,
           },
           ReturnValues: "ALL_NEW",
@@ -229,10 +301,26 @@ export async function updateNeed({ event, params }) {
       );
       return ok(withDerivedStatus(updated.Attributes));
     } catch (err) {
-      if (err?.name === "ConditionalCheckFailedException") {
+      if (err?.name !== "ConditionalCheckFailedException") {
+        throw err;
+      }
+
+      const latestResult = await docClient.send(
+        new GetCommand({
+          TableName: TABLES.NEEDS,
+          Key: { id },
+        })
+      );
+      if (!latestResult.Item) {
         return notFound("NEED_NOT_FOUND", `Need '${id}' was not found.`);
       }
-      throw err;
+      if (latestResult.Item.isClosed === true) {
+        return conflict("NEED_CLOSED", `Cannot update closed need '${id}'.`);
+      }
+      return conflict(
+        "CONFLICT",
+        "Need was modified concurrently. Please retry."
+      );
     }
   }
 
@@ -248,6 +336,16 @@ export async function updateNeed({ event, params }) {
   if (!existing) {
     return notFound("NEED_NOT_FOUND", `Need '${id}' was not found.`);
   }
+  if (existing.isClosed === true) {
+    return conflict("NEED_CLOSED", `Cannot update closed need '${id}'.`);
+  }
+
+  if (existing.allocatedQuantity < existing.deliveredQuantity) {
+    return conflict(
+      "INVALID_QUANTITY_INVARIANT",
+      "Cannot edit need because allocatedQuantity is less than deliveredQuantity."
+    );
+  }
 
   if (newQuantity < existing.allocatedQuantity) {
     return conflict(
@@ -262,16 +360,21 @@ export async function updateNeed({ event, params }) {
     "attribute_exists(#id)",
     "#quantity = :expectedQuantity",
     "#allocatedQuantity <= :newQuantity",
+    "#deliveredQuantity <= :newQuantity",
+    "(attribute_not_exists(#isClosed) OR #isClosed = :false)",
   ];
   const exprNames = {
     "#id": "id",
     "#quantity": "quantity",
     "#allocatedQuantity": "allocatedQuantity",
+    "#deliveredQuantity": "deliveredQuantity",
+    "#isClosed": "isClosed",
     "#updatedAt": "updatedAt",
   };
   const exprValues = {
     ":expectedQuantity": existing.quantity,
     ":newQuantity": newQuantity,
+    ":false": false,
     ":updatedAt": now,
   };
 
@@ -327,6 +430,9 @@ export async function updateNeed({ event, params }) {
     const latest = latestResult.Item;
     if (!latest) {
       return notFound("NEED_NOT_FOUND", `Need '${id}' was not found.`);
+    }
+    if (latest.isClosed === true) {
+      return conflict("NEED_CLOSED", `Cannot update closed need '${id}'.`);
     }
     if (newQuantity < latest.allocatedQuantity) {
       return conflict(

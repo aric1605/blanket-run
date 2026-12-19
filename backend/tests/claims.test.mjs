@@ -237,6 +237,12 @@ describe("POST /claims", () => {
         code: "INSUFFICIENT_STOCK",
       },
       {
+        need: { ...sampleNeed, isClosed: true },
+        stock: sampleStock,
+        status: 409,
+        code: "NEED_CLOSED",
+      },
+      {
         need: { ...sampleNeed, remainingQuantity: 5 },
         stock: sampleStock,
         status: 409,
@@ -301,6 +307,33 @@ describe("POST /claims", () => {
       assert.equal(res.statusCode, 409);
       assert.equal(JSON.parse(res.body).error.code, c.code);
     }
+  });
+
+  it("maps TransactionCanceledException reasons[1] to 409 NEED_CLOSED if need closed concurrently", async () => {
+    let needGetCount = 0;
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) {
+        if (command.input.TableName === TABLES.NEEDS) {
+          needGetCount += 1;
+          return needGetCount === 1
+            ? { Item: { ...sampleNeed } }
+            : { Item: { ...sampleNeed, isClosed: true } };
+        }
+        return { Item: { ...sampleStock } };
+      }
+      throw makeTransactionCanceled(["None", "ConditionalCheckFailed", "None"]);
+    });
+
+    const res = await handler(
+      makeEvent("POST", "/claims", {
+        needId: "need-9f3a1c",
+        stockId: "stock-2b7d44",
+        volunteerName: "Alex",
+        quantity: 10,
+      })
+    );
+    assert.equal(res.statusCode, 409);
+    assert.equal(JSON.parse(res.body).error.code, "NEED_CLOSED");
   });
 
   it("prevents concurrent over-reservation when two volunteers claim 20 each from stock of 30", async () => {
@@ -581,6 +614,8 @@ describe("PATCH /claims/{id}", () => {
     assert.equal(needTx.Update.ExpressionAttributeValues[":zero"], 0);
     assert.ok(needTx.Update.ConditionExpression.includes("#item = :item"));
     assert.equal(needTx.Update.UpdateExpression.includes("deliveredQuantity"), false);
+    assert.equal(needTx.Update.UpdateExpression.includes("isClosed"), false);
+    assert.equal(needTx.Update.UpdateExpression.includes("closedAt"), false);
     assert.equal(needTx.Update.UpdateExpression.includes("status"), false);
 
     const body = JSON.parse(res.body);
