@@ -88,8 +88,15 @@ export function buildActivityEvent({
   entityId,
   metadata = {},
   createdAt = new Date().toISOString(),
+  ownership = {},
 }) {
   const id = `act-${randomUUID()}`;
+  const cleanOwnership = {};
+  for (const key of ["ownerUserId", "needOwnerUserId", "stockOwnerUserId", "volunteerUserId"]) {
+    if (typeof ownership[key] === "string" && ownership[key].trim()) {
+      cleanOwnership[key] = ownership[key].trim();
+    }
+  }
   return {
     scope: ACTIVITY_SCOPE_GLOBAL,
     sortKey: `${createdAt}#${id}`,
@@ -98,7 +105,8 @@ export function buildActivityEvent({
     entityType,
     entityId,
     createdAt,
-    visibility: "PUBLIC_MVP",
+    visibility: Object.keys(cleanOwnership).length > 0 ? "SCOPED" : "PUBLIC_MVP",
+    ...cleanOwnership,
     metadata: sanitizeMetadata(metadata),
   };
 }
@@ -118,8 +126,17 @@ export function buildActivityPutTransactItem(activityEvent) {
   };
 }
 
-// Strip internal DynamoDB partition/sort keys before returning to API consumers.
-export function formatPublicActivityEvent(record) {
+// Strip internal DynamoDB partition/sort keys and ownership IDs before returning to API consumers.
+export function formatPublicActivityEvent(record, { viewer = null } = {}) {
+  const rawMetadata = record.metadata || {};
+  const canSeeActor =
+    !viewer ||
+    (Array.isArray(viewer.roles) && viewer.roles.includes("ADMIN")) ||
+    (record.volunteerUserId && record.volunteerUserId === viewer.userId);
+  const metadata = { ...rawMetadata };
+  if (!canSeeActor) {
+    delete metadata.reportedActorName;
+  }
   return {
     id: record.id,
     eventType: record.eventType,
@@ -127,7 +144,7 @@ export function formatPublicActivityEvent(record) {
     entityId: record.entityId,
     createdAt: record.createdAt,
     visibility: record.visibility || "PUBLIC_MVP",
-    metadata: record.metadata || {},
+    metadata,
   };
 }
 

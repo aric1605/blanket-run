@@ -9,7 +9,15 @@ import {
   buildActivityEvent,
   buildActivityPutTransactItem,
 } from "../utils/activity.mjs";
+import {
+  canMutateOwnedRecord,
+  findDisallowedOwnershipField,
+  forbidden,
+  isAdmin,
+  requireAuth,
+} from "../utils/auth.mjs";
 import { emitNotificationsForActivityEvent } from "../utils/notifications.mjs";
+import { stripPrivateOwnershipFields } from "../utils/privacy.mjs";
 import {
   badRequest,
   conflict,
@@ -47,9 +55,16 @@ function isTransactionConflict(err) {
   );
 }
 
-export async function listClaims({ query = {} } = {}) {
+export async function listClaims({ query = {}, auth } = {}) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+  const scopedNonAdmin = Boolean(viewer && !isAdmin(viewer));
+
   let volunteerFilter;
-  if (query.volunteerName !== undefined) {
+  if (!scopedNonAdmin && query.volunteerName !== undefined) {
     const nameResult = validateNonEmptyString(query.volunteerName, "volunteerName");
     if (!nameResult.ok) {
       return badRequest(nameResult.error.code, nameResult.error.message);
@@ -65,10 +80,39 @@ export async function listClaims({ query = {} } = {}) {
       TableName: TABLES.CLAIMS,
       ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
     };
-    if (volunteerFilter) {
-      scanInput.FilterExpression = "#volunteerName = :volunteerName";
-      scanInput.ExpressionAttributeNames = { "#volunteerName": "volunteerName" };
-      scanInput.ExpressionAttributeValues = { ":volunteerName": volunteerFilter };
+    const filterParts = [];
+    const exprNames = {};
+    const exprValues = {};
+
+    if (scopedNonAdmin) {
+      const ownerClauses = [];
+      if (viewer.roles.includes("VOLUNTEER")) {
+        ownerClauses.push("#volunteerUserId = :viewerId");
+        exprNames["#volunteerUserId"] = "volunteerUserId";
+      }
+      if (viewer.roles.includes("SHELTER")) {
+        ownerClauses.push("#needOwnerUserId = :viewerId");
+        exprNames["#needOwnerUserId"] = "needOwnerUserId";
+      }
+      if (viewer.roles.includes("COLLECTION")) {
+        ownerClauses.push("#stockOwnerUserId = :viewerId");
+        exprNames["#stockOwnerUserId"] = "stockOwnerUserId";
+      }
+      if (ownerClauses.length === 0) {
+        return ok({ claims: [] });
+      }
+      filterParts.push(`(${ownerClauses.join(" OR ")})`);
+      exprValues[":viewerId"] = viewer.userId;
+    } else if (volunteerFilter) {
+      filterParts.push("#volunteerName = :volunteerName");
+      exprNames["#volunteerName"] = "volunteerName";
+      exprValues[":volunteerName"] = volunteerFilter;
+    }
+
+    if (filterParts.length > 0) {
+      scanInput.FilterExpression = filterParts.join(" AND ");
+      scanInput.ExpressionAttributeNames = exprNames;
+      scanInput.ExpressionAttributeValues = exprValues;
     }
 
     const result = await docClient.send(new ScanCommand(scanInput));
@@ -78,15 +122,33 @@ export async function listClaims({ query = {} } = {}) {
     exclusiveStartKey = result.LastEvaluatedKey;
   } while (exclusiveStartKey);
 
-  return ok({ claims: sortClaimsNewestFirst(items) });
+  const formatted = sortClaimsNewestFirst(items).map((claim) =>
+    scopedNonAdmin ? stripPrivateOwnershipFields(claim) : claim
+  );
+
+  return ok({ claims: formatted });
 }
 
-export async function createClaim({ event }) {
+export async function createClaim({ event, auth }) {
+  const authCheck = requireAuth(auth, ["VOLUNTEER", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+
   const bodyResult = parseJsonBody(event);
   if (!bodyResult.ok) {
     return badRequest(bodyResult.error.code, bodyResult.error.message);
   }
   const body = bodyResult.value;
+
+  const disallowedOwnerField = findDisallowedOwnershipField(body);
+  if (disallowedOwnerField) {
+    return badRequest(
+      "INVALID_FIELD",
+      `Field '${disallowedOwnerField}' cannot be supplied by the client.`
+    );
+  }
 
   const needIdResult = validateId(body.needId, "needId");
   if (!needIdResult.ok) {
@@ -96,9 +158,19 @@ export async function createClaim({ event }) {
   if (!stockIdResult.ok) {
     return badRequest(stockIdResult.error.code, stockIdResult.error.message);
   }
-  const volunteerResult = validateNonEmptyString(body.volunteerName, "volunteerName");
-  if (!volunteerResult.ok) {
-    return badRequest(volunteerResult.error.code, volunteerResult.error.message);
+  let volunteerName;
+  if (actor) {
+    // Verified identity comes from JWT sub; display name is label-only.
+    volunteerName =
+      typeof body.volunteerName === "string" && body.volunteerName.trim()
+        ? body.volunteerName.trim().slice(0, 100)
+        : actor.displayName;
+  } else {
+    const volunteerResult = validateNonEmptyString(body.volunteerName, "volunteerName");
+    if (!volunteerResult.ok) {
+      return badRequest(volunteerResult.error.code, volunteerResult.error.message);
+    }
+    volunteerName = volunteerResult.value;
   }
   const quantityResult = validateQuantity(body.quantity, "quantity");
   if (!quantityResult.ok) {
@@ -107,7 +179,6 @@ export async function createClaim({ event }) {
 
   const needId = needIdResult.value;
   const stockId = stockIdResult.value;
-  const volunteerName = volunteerResult.value;
   const claimQuantity = quantityResult.value;
 
   // Pre-flight reads provide clear error messages; the transaction conditions remain authoritative.
@@ -156,6 +227,13 @@ export async function createClaim({ event }) {
     shelterName: need.shelterName,
     collectionPoint: stock.collectionPoint,
     volunteerName,
+    ...(actor
+      ? {
+          volunteerUserId: actor.userId,
+          ...(need.ownerUserId ? { needOwnerUserId: need.ownerUserId } : {}),
+          ...(stock.ownerUserId ? { stockOwnerUserId: stock.ownerUserId } : {}),
+        }
+      : {}),
     item: requestedItem,
     quantity: claimQuantity,
     status: "CLAIMED",
@@ -168,6 +246,13 @@ export async function createClaim({ event }) {
     entityType: "CLAIM",
     entityId: claim.id,
     createdAt: now,
+    ownership: actor
+      ? {
+          volunteerUserId: actor.userId,
+          needOwnerUserId: need.ownerUserId,
+          stockOwnerUserId: stock.ownerUserId,
+        }
+      : {},
     metadata: {
       shelterName: claim.shelterName,
       collectionPoint: claim.collectionPoint,
@@ -288,7 +373,14 @@ export async function createClaim({ event }) {
   return created(claim);
 }
 
-export async function updateClaim({ event, params }) {
+export async function updateClaim({ event, params, auth }) {
+  const authCheck = requireAuth(auth, ["VOLUNTEER", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+  const requireOwnershipCondition = Boolean(actor && !isAdmin(actor));
+
   const idResult = validateId(params?.id, "id");
   if (!idResult.ok) {
     return badRequest(idResult.error.code, idResult.error.message);
@@ -343,6 +435,9 @@ export async function updateClaim({ event, params }) {
     if (!existing) {
       return notFound("CLAIM_NOT_FOUND", `Claim '${id}' was not found.`);
     }
+    if (actor && !canMutateOwnedRecord(actor, existing.volunteerUserId)) {
+      return forbidden("You do not have permission to update this claim.");
+    }
     if (existing.status !== "CLAIMED") {
       return conflict(
         "INVALID_STATUS_TRANSITION",
@@ -355,6 +450,11 @@ export async function updateClaim({ event, params }) {
       entityType: "CLAIM",
       entityId: id,
       createdAt: now,
+      ownership: {
+        volunteerUserId: existing.volunteerUserId,
+        needOwnerUserId: existing.needOwnerUserId,
+        stockOwnerUserId: existing.stockOwnerUserId,
+      },
       metadata: {
         shelterName: existing.shelterName,
         collectionPoint: existing.collectionPoint,
@@ -376,15 +476,18 @@ export async function updateClaim({ event, params }) {
                 Key: { id },
                 UpdateExpression:
                   "SET #status = :nextStatus, #pickedUpAt = :now, #updatedAt = :now",
-                ConditionExpression:
-                  "attribute_exists(#id) AND #status = :expectedStatus",
+                ConditionExpression: requireOwnershipCondition
+                  ? "attribute_exists(#id) AND #volunteerUserId = :actorUserId AND #status = :expectedStatus"
+                  : "attribute_exists(#id) AND #status = :expectedStatus",
                 ExpressionAttributeNames: {
                   "#id": "id",
+                  ...(requireOwnershipCondition ? { "#volunteerUserId": "volunteerUserId" } : {}),
                   "#status": "status",
                   "#pickedUpAt": "pickedUpAt",
                   "#updatedAt": "updatedAt",
                 },
                 ExpressionAttributeValues: {
+                  ...(requireOwnershipCondition ? { ":actorUserId": actor.userId } : {}),
                   ":nextStatus": "PICKED_UP",
                   ":expectedStatus": "CLAIMED",
                   ":now": now,
@@ -441,6 +544,9 @@ export async function updateClaim({ event, params }) {
     if (!existing) {
       return notFound("CLAIM_NOT_FOUND", `Claim '${id}' was not found.`);
     }
+    if (actor && !canMutateOwnedRecord(actor, existing.volunteerUserId)) {
+      return forbidden("You do not have permission to cancel this claim.");
+    }
     if (existing.status !== "CLAIMED") {
       return conflict(
         "INVALID_STATUS_TRANSITION",
@@ -453,6 +559,11 @@ export async function updateClaim({ event, params }) {
       entityType: "CLAIM",
       entityId: id,
       createdAt: now,
+      ownership: {
+        volunteerUserId: existing.volunteerUserId,
+        needOwnerUserId: existing.needOwnerUserId,
+        stockOwnerUserId: existing.stockOwnerUserId,
+      },
       metadata: {
         shelterName: existing.shelterName,
         collectionPoint: existing.collectionPoint,
@@ -474,15 +585,18 @@ export async function updateClaim({ event, params }) {
                 Key: { id },
                 UpdateExpression:
                   "SET #status = :nextStatus, #cancelledAt = :now, #updatedAt = :now",
-                ConditionExpression:
-                  "attribute_exists(#id) AND #status = :expectedStatus",
+                ConditionExpression: requireOwnershipCondition
+                  ? "attribute_exists(#id) AND #volunteerUserId = :actorUserId AND #status = :expectedStatus"
+                  : "attribute_exists(#id) AND #status = :expectedStatus",
                 ExpressionAttributeNames: {
                   "#id": "id",
+                  ...(requireOwnershipCondition ? { "#volunteerUserId": "volunteerUserId" } : {}),
                   "#status": "status",
                   "#cancelledAt": "cancelledAt",
                   "#updatedAt": "updatedAt",
                 },
                 ExpressionAttributeValues: {
+                  ...(requireOwnershipCondition ? { ":actorUserId": actor.userId } : {}),
                   ":nextStatus": "CANCELLED",
                   ":expectedStatus": "CLAIMED",
                   ":now": now,
@@ -597,6 +711,9 @@ export async function updateClaim({ event, params }) {
   if (!existing) {
     return notFound("CLAIM_NOT_FOUND", `Claim '${id}' was not found.`);
   }
+  if (actor && !canMutateOwnedRecord(actor, existing.volunteerUserId)) {
+    return forbidden("You do not have permission to deliver this claim.");
+  }
   if (existing.status !== "PICKED_UP") {
     return conflict(
       "INVALID_STATUS_TRANSITION",
@@ -609,6 +726,11 @@ export async function updateClaim({ event, params }) {
     entityType: "CLAIM",
     entityId: id,
     createdAt: now,
+    ownership: {
+      volunteerUserId: existing.volunteerUserId,
+      needOwnerUserId: existing.needOwnerUserId,
+      stockOwnerUserId: existing.stockOwnerUserId,
+    },
     metadata: {
       shelterName: existing.shelterName,
       collectionPoint: existing.collectionPoint,
@@ -630,15 +752,18 @@ export async function updateClaim({ event, params }) {
               Key: { id },
               UpdateExpression:
                 "SET #status = :nextStatus, #deliveredAt = :now, #updatedAt = :now",
-              ConditionExpression:
-                "attribute_exists(#id) AND #status = :expectedStatus",
+              ConditionExpression: requireOwnershipCondition
+                ? "attribute_exists(#id) AND #volunteerUserId = :actorUserId AND #status = :expectedStatus"
+                : "attribute_exists(#id) AND #status = :expectedStatus",
               ExpressionAttributeNames: {
                 "#id": "id",
+                ...(requireOwnershipCondition ? { "#volunteerUserId": "volunteerUserId" } : {}),
                 "#status": "status",
                 "#deliveredAt": "deliveredAt",
                 "#updatedAt": "updatedAt",
               },
               ExpressionAttributeValues: {
+                ...(requireOwnershipCondition ? { ":actorUserId": actor.userId } : {}),
                 ":nextStatus": "DELIVERED",
                 ":expectedStatus": "PICKED_UP",
                 ":now": now,

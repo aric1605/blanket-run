@@ -1,7 +1,9 @@
 import { ScanCommand } from "@aws-sdk/lib-dynamodb";
 import { docClient, TABLES } from "../db.mjs";
+import { canViewExactLocation, redactLocation, requireAuth } from "../utils/auth.mjs";
 import { buildDeliveryRecommendations } from "../utils/deliveryRecommendations.mjs";
 import { buildMatchRecommendations } from "../utils/matchingEngine.mjs";
+import { loadLinkedEntityIdsForVolunteer } from "../utils/privacy.mjs";
 import { badRequest, ok } from "../utils/response.mjs";
 import { validateId, validateItem } from "../utils/validation.mjs";
 
@@ -91,7 +93,26 @@ function parseDeliveryLimit(rawLimit) {
   return { ok: true, value };
 }
 
-export async function getMatchRecommendations({ query = {} } = {}) {
+function sanitizeRecordForViewer(record, viewer, allowedEntityIds) {
+  if (!viewer) return record;
+  const canExact = canViewExactLocation(viewer, record, { allowedEntityIds });
+  const redacted = redactLocation(record.location, { canViewExact: canExact });
+  const copy = { ...record };
+  if (redacted) {
+    copy.location = redacted;
+  } else {
+    delete copy.location;
+  }
+  return copy;
+}
+
+export async function getMatchRecommendations({ query = {}, auth } = {}) {
+  const authCheck = requireAuth(auth, ["VOLUNTEER", "SHELTER", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+
   let needId;
   if (query.needId !== undefined && query.needId !== "") {
     const res = validateId(query.needId, "needId");
@@ -106,15 +127,30 @@ export async function getMatchRecommendations({ query = {} } = {}) {
     item = res.value;
   }
 
-  const [needs, stock] = await Promise.all([
+  const [needs, stock, linked] = await Promise.all([
     scanAllItems(TABLES.NEEDS),
     scanAllItems(TABLES.STOCK),
+    viewer ? loadLinkedEntityIdsForVolunteer(viewer) : Promise.resolve({ needIds: new Set(), stockIds: new Set() }),
   ]);
 
-  return ok(buildMatchRecommendations({ needs, stock, needId, item }));
+  // Pre-redact BEFORE recommendation computation so protected coordinates never enter engine logic.
+  const visibleNeeds = viewer
+    ? needs.map((n) => sanitizeRecordForViewer(n, viewer, linked.needIds))
+    : needs;
+  const visibleStock = viewer
+    ? stock.map((s) => sanitizeRecordForViewer(s, viewer, linked.stockIds))
+    : stock;
+
+  return ok(buildMatchRecommendations({ needs: visibleNeeds, stock: visibleStock, needId, item }));
 }
 
-export async function getDeliveryRecommendations({ query = {} } = {}) {
+export async function getDeliveryRecommendations({ query = {}, auth } = {}) {
+  const authCheck = requireAuth(auth, ["VOLUNTEER", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+
   let item;
   if (query.item !== undefined && query.item !== "") {
     const res = validateItem(query.item);
@@ -132,15 +168,25 @@ export async function getDeliveryRecommendations({ query = {} } = {}) {
     return badRequest(limitRes.error.code, limitRes.error.message);
   }
 
-  const [needs, stock] = await Promise.all([
+  const [needs, stock, linked] = await Promise.all([
     scanAllItems(TABLES.NEEDS),
     scanAllItems(TABLES.STOCK),
+    viewer ? loadLinkedEntityIdsForVolunteer(viewer) : Promise.resolve({ needIds: new Set(), stockIds: new Set() }),
   ]);
+
+  // Pre-redact exact coordinates BEFORE distance scoring so repeated volunteer lat/lng queries
+  // cannot infer protected facility locations through distance changes or ranking shifts.
+  const visibleNeeds = viewer
+    ? needs.map((n) => sanitizeRecordForViewer(n, viewer, linked.needIds))
+    : needs;
+  const visibleStock = viewer
+    ? stock.map((s) => sanitizeRecordForViewer(s, viewer, linked.stockIds))
+    : stock;
 
   return ok(
     buildDeliveryRecommendations({
-      needs,
-      stock,
+      needs: visibleNeeds,
+      stock: visibleStock,
       item,
       volunteerCoords: coordsRes.value,
       limit: limitRes.value,

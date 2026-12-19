@@ -74,9 +74,18 @@ function buildRecipientsAndCopy(activityEvent) {
   const point = meta.collectionPoint || "Collection Point";
   const volunteer = meta.reportedActorName || "A volunteer";
 
-  const shelterRecipient = makeRoleRecipient("SHELTER", meta.shelterName);
-  const collectionRecipient = makeRoleRecipient("COLLECTION", meta.collectionPoint);
-  const volunteerRecipient = makeRoleRecipient("VOLUNTEER", meta.reportedActorName);
+  // Prefer verified Cognito sub recipients when present on authenticated events.
+  const shelterRecipient =
+    (activityEvent?.needOwnerUserId && `USER:${activityEvent.needOwnerUserId}`) ||
+    (activityEvent?.entityType === "NEED" && activityEvent?.ownerUserId && `USER:${activityEvent.ownerUserId}`) ||
+    makeRoleRecipient("SHELTER", meta.shelterName);
+  const collectionRecipient =
+    (activityEvent?.stockOwnerUserId && `USER:${activityEvent.stockOwnerUserId}`) ||
+    (activityEvent?.entityType === "STOCK" && activityEvent?.ownerUserId && `USER:${activityEvent.ownerUserId}`) ||
+    makeRoleRecipient("COLLECTION", meta.collectionPoint);
+  const volunteerRecipient =
+    (activityEvent?.volunteerUserId && `USER:${activityEvent.volunteerUserId}`) ||
+    makeRoleRecipient("VOLUNTEER", meta.reportedActorName);
 
   switch (activityEvent?.eventType) {
     case "NEED_CREATED":
@@ -189,8 +198,19 @@ export function formatPublicNotification(record) {
     message: record.message,
     isRead: Boolean(record.isRead),
     ...(record.readAt ? { readAt: record.readAt } : {}),
+    isBroadcast: record.recipientKey === ALL_VOLUNTEERS_RECIPIENT,
     identityVerified: Boolean(record.identityVerified),
     createdAt: record.createdAt,
+  };
+}
+
+export function buildBroadcastReadReceipt(userId, notificationId, readAt) {
+  return {
+    recipientKey: `USER:${userId}`,
+    sortKey: `READ#${notificationId}`,
+    recordType: "BROADCAST_READ",
+    notificationId,
+    readAt,
   };
 }
 

@@ -9,8 +9,20 @@ import {
   buildActivityEvent,
   buildActivityPutTransactItem,
 } from "../utils/activity.mjs";
+import {
+  canMutateOwnedRecord,
+  findDisallowedOwnershipField,
+  forbidden,
+  isAdmin,
+  requireAuth,
+} from "../utils/auth.mjs";
 import { emitNotificationsForActivityEvent } from "../utils/notifications.mjs";
 import { locationsEqual, validateLocation } from "../utils/location.mjs";
+import {
+  applyLocationPrivacy,
+  loadLinkedEntityIdsForVolunteer,
+  stripPrivateOwnershipFields,
+} from "../utils/privacy.mjs";
 import {
   badRequest,
   conflict,
@@ -126,7 +138,13 @@ function buildUpdateExpression(setParts, removeParts) {
   return clauses.join(" ");
 }
 
-export async function listNeeds() {
+export async function listNeeds({ auth } = {}) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+
   const items = [];
   let exclusiveStartKey;
 
@@ -143,15 +161,42 @@ export async function listNeeds() {
     exclusiveStartKey = result.LastEvaluatedKey;
   } while (exclusiveStartKey);
 
-  return ok({ needs: sortNeeds(items).map(withDerivedStatus) });
+  let linkedNeedIds = null;
+  if (viewer && !isAdmin(viewer)) {
+    const linked = await loadLinkedEntityIdsForVolunteer(viewer);
+    linkedNeedIds = linked.needIds;
+  }
+
+  const formatted = sortNeeds(items).map((item) => {
+    const withStatus = withDerivedStatus(item);
+    if (!viewer) return withStatus;
+    const redacted = applyLocationPrivacy(withStatus, viewer, linkedNeedIds);
+    return isAdmin(viewer) ? redacted : stripPrivateOwnershipFields(redacted);
+  });
+
+  return ok({ needs: formatted });
 }
 
-export async function createNeed({ event }) {
+export async function createNeed({ event, auth }) {
+  const authCheck = requireAuth(auth, ["SHELTER", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+
   const bodyResult = parseJsonBody(event);
   if (!bodyResult.ok) {
     return badRequest(bodyResult.error.code, bodyResult.error.message);
   }
   const body = bodyResult.value;
+
+  const disallowedOwnerField = findDisallowedOwnershipField(body);
+  if (disallowedOwnerField) {
+    return badRequest(
+      "INVALID_FIELD",
+      `Field '${disallowedOwnerField}' cannot be supplied by the client.`
+    );
+  }
 
   const shelterResult = validateNonEmptyString(body.shelterName, "shelterName");
   if (!shelterResult.ok) {
@@ -189,6 +234,7 @@ export async function createNeed({ event }) {
     deliveredQuantity: 0,
     urgency: urgencyResult.value,
     ...(locationResult.value ? { location: locationResult.value } : {}),
+    ...(actor ? { ownerUserId: actor.userId, ownerDisplayName: actor.displayName } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -198,6 +244,7 @@ export async function createNeed({ event }) {
     entityType: "NEED",
     entityId: need.id,
     createdAt: now,
+    ownership: actor ? { ownerUserId: actor.userId } : {},
     metadata: {
       shelterName: need.shelterName,
       item: need.item,
@@ -246,7 +293,14 @@ export async function createNeed({ event }) {
   return created(withDerivedStatus(need));
 }
 
-export async function updateNeed({ event, params }) {
+export async function updateNeed({ event, params, auth }) {
+  const authCheck = requireAuth(auth, ["SHELTER", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+  const requireOwnershipCondition = Boolean(actor && !isAdmin(actor));
+
   const idResult = validateId(params?.id, "id");
   if (!idResult.ok) {
     return badRequest(idResult.error.code, idResult.error.message);
@@ -315,6 +369,9 @@ export async function updateNeed({ event, params }) {
     if (!existing) {
       return notFound("NEED_NOT_FOUND", `Need '${id}' was not found.`);
     }
+    if (actor && !canMutateOwnedRecord(actor, existing.ownerUserId)) {
+      return forbidden("You do not have permission to close this need.");
+    }
     if (existing.isClosed === true) {
       return ok(withDerivedStatus(existing));
     }
@@ -324,6 +381,7 @@ export async function updateNeed({ event, params }) {
       entityType: "NEED",
       entityId: id,
       createdAt: now,
+      ownership: existing.ownerUserId ? { ownerUserId: existing.ownerUserId } : {},
       metadata: {
         shelterName: existing.shelterName,
         item: existing.item,
@@ -343,15 +401,18 @@ export async function updateNeed({ event, params }) {
                 Key: { id },
                 UpdateExpression:
                   "SET #isClosed = :isClosed, #closedAt = :now, #updatedAt = :now",
-                ConditionExpression:
-                  "attribute_exists(#id) AND (attribute_not_exists(#isClosed) OR #isClosed = :false)",
+                ConditionExpression: requireOwnershipCondition
+                  ? "attribute_exists(#id) AND #ownerUserId = :actorUserId AND (attribute_not_exists(#isClosed) OR #isClosed = :false)"
+                  : "attribute_exists(#id) AND (attribute_not_exists(#isClosed) OR #isClosed = :false)",
                 ExpressionAttributeNames: {
                   "#id": "id",
+                  ...(requireOwnershipCondition ? { "#ownerUserId": "ownerUserId" } : {}),
                   "#isClosed": "isClosed",
                   "#closedAt": "closedAt",
                   "#updatedAt": "updatedAt",
                 },
                 ExpressionAttributeValues: {
+                  ...(requireOwnershipCondition ? { ":actorUserId": actor.userId } : {}),
                   ":isClosed": true,
                   ":false": false,
                   ":now": now,
@@ -445,6 +506,9 @@ export async function updateNeed({ event, params }) {
     if (!existing) {
       return notFound("NEED_NOT_FOUND", `Need '${id}' was not found.`);
     }
+    if (actor && !canMutateOwnedRecord(actor, existing.ownerUserId)) {
+      return forbidden("You do not have permission to update this need.");
+    }
     if (existing.isClosed === true) {
       return conflict("NEED_CLOSED", `Cannot update closed need '${id}'.`);
     }
@@ -470,6 +534,11 @@ export async function updateNeed({ event, params }) {
       ":false": false,
       ":updatedAt": now,
     };
+    if (requireOwnershipCondition) {
+      conditionParts.push("#ownerUserId = :actorUserId");
+      exprNames["#ownerUserId"] = "ownerUserId";
+      exprValues[":actorUserId"] = actor.userId;
+    }
 
     if (urgencyChanged) {
       setParts.push("#urgency = :urgency");
@@ -487,6 +556,7 @@ export async function updateNeed({ event, params }) {
       entityType: "NEED",
       entityId: id,
       createdAt: now,
+      ownership: existing.ownerUserId ? { ownerUserId: existing.ownerUserId } : {},
       metadata: {
         shelterName: existing.shelterName,
         item: existing.item,
@@ -573,6 +643,9 @@ export async function updateNeed({ event, params }) {
   if (!existing) {
     return notFound("NEED_NOT_FOUND", `Need '${id}' was not found.`);
   }
+  if (actor && !canMutateOwnedRecord(actor, existing.ownerUserId)) {
+    return forbidden("You do not have permission to update this need.");
+  }
   if (existing.isClosed === true) {
     return conflict("NEED_CLOSED", `Cannot update closed need '${id}'.`);
   }
@@ -620,6 +693,11 @@ export async function updateNeed({ event, params }) {
     ":false": false,
     ":updatedAt": now,
   };
+  if (requireOwnershipCondition) {
+    conditionParts.push("#ownerUserId = :actorUserId");
+    exprNames["#ownerUserId"] = "ownerUserId";
+    exprValues[":actorUserId"] = actor.userId;
+  }
 
   if (urgencyChanged) {
     setParts.push("#urgency = :urgency");
@@ -656,6 +734,7 @@ export async function updateNeed({ event, params }) {
     entityType: "NEED",
     entityId: id,
     createdAt: now,
+    ownership: existing.ownerUserId ? { ownerUserId: existing.ownerUserId } : {},
     metadata: {
       shelterName: existing.shelterName,
       item: existing.item,

@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.mjs",
   "scripts": {
-    "test": "node --test"
+    "test": "node --import ./tests/test-env.mjs --test"
   },
   "keywords": [],
   "author": "",

@@ -11,9 +11,17 @@ import {
   validateEntityType,
   validateEventType,
 } from "../utils/activity.mjs";
+import { isAdmin, requireAuth } from "../utils/auth.mjs";
 import { badRequest, ok } from "../utils/response.mjs";
 
-export async function listActivity({ query = {} } = {}) {
+export async function listActivity({ query = {}, auth } = {}) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+  const scopedNonAdmin = Boolean(viewer && !isAdmin(viewer));
+
   const limitResult = parseActivityLimit(query.limit);
   if (!limitResult.ok) {
     return badRequest(limitResult.error.code, limitResult.error.message);
@@ -63,6 +71,17 @@ export async function listActivity({ query = {} } = {}) {
     exprValues[":entityId"] = result.value;
   }
 
+  if (scopedNonAdmin) {
+    filterParts.push(
+      "(#ownerUserId = :viewerId OR #needOwnerUserId = :viewerId OR #stockOwnerUserId = :viewerId OR #volunteerUserId = :viewerId)"
+    );
+    exprNames["#ownerUserId"] = "ownerUserId";
+    exprNames["#needOwnerUserId"] = "needOwnerUserId";
+    exprNames["#stockOwnerUserId"] = "stockOwnerUserId";
+    exprNames["#volunteerUserId"] = "volunteerUserId";
+    exprValues[":viewerId"] = viewer.userId;
+  }
+
   const hasFilter = filterParts.length > 0;
   const matched = [];
   let exclusiveStartKey = startKey;
@@ -110,7 +129,7 @@ export async function listActivity({ query = {} } = {}) {
   } while (exclusiveStartKey);
 
   return ok({
-    events: matched.map(formatPublicActivityEvent),
+    events: matched.map((item) => formatPublicActivityEvent(item, { viewer })),
     nextCursor,
   });
 }

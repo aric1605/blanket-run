@@ -12,7 +12,15 @@ function defaultErrorMessage(status) {
   return `Request failed with status ${status}.`
 }
 
-export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...args) } = {}) {
+export function createApiClient({
+  baseUrl,
+  fetchImpl = (...args) => fetch(...args),
+  getAccessToken = null,
+  onUnauthorized = null,
+} = {}) {
+  let tokenProvider = getAccessToken
+  let unauthorizedHandler = onUnauthorized
+
   async function apiRequest(endpoint, options = {}) {
     const resolvedBaseUrl = normalizeBaseUrl(baseUrl)
     if (!resolvedBaseUrl) {
@@ -27,6 +35,12 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
     const headers = { ...options.headers }
     if (options.body !== undefined && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json'
+    }
+    if (tokenProvider && !headers.Authorization) {
+      const token = await tokenProvider()
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
     }
 
     let response
@@ -61,6 +75,9 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
     }
 
     if (!response.ok) {
+      if (response.status === 401 && unauthorizedHandler) {
+        unauthorizedHandler()
+      }
       const error = new Error(
         data?.error?.message || defaultErrorMessage(response.status)
       )
@@ -203,6 +220,12 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
       const queryString = search.toString()
       return apiRequest(`/recommendations/deliveries${queryString ? `?${queryString}` : ''}`, options)
     },
+    setAuthTokenProvider: (provider) => {
+      tokenProvider = typeof provider === 'function' ? provider : null
+    },
+    setUnauthorizedHandler: (handler) => {
+      unauthorizedHandler = typeof handler === 'function' ? handler : null
+    },
   }
 }
 
@@ -211,6 +234,8 @@ const defaultClient = createApiClient({
 })
 
 export const {
+  setAuthTokenProvider,
+  setUnauthorizedHandler,
   getHealth,
   getNeeds,
   createNeed,

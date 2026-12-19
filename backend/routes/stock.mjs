@@ -9,7 +9,19 @@ import {
   buildActivityEvent,
   buildActivityPutTransactItem,
 } from "../utils/activity.mjs";
+import {
+  canMutateOwnedRecord,
+  findDisallowedOwnershipField,
+  forbidden,
+  isAdmin,
+  requireAuth,
+} from "../utils/auth.mjs";
 import { locationsEqual, validateLocation } from "../utils/location.mjs";
+import {
+  applyLocationPrivacy,
+  loadLinkedEntityIdsForVolunteer,
+  stripPrivateOwnershipFields,
+} from "../utils/privacy.mjs";
 import {
   badRequest,
   conflict,
@@ -84,7 +96,13 @@ function buildUpdateExpression(setParts, removeParts) {
   return clauses.join(" ");
 }
 
-export async function listStock() {
+export async function listStock({ auth } = {}) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+
   const items = [];
   let exclusiveStartKey;
 
@@ -101,15 +119,41 @@ export async function listStock() {
     exclusiveStartKey = result.LastEvaluatedKey;
   } while (exclusiveStartKey);
 
-  return ok({ stock: sortStock(items) });
+  let linkedStockIds = null;
+  if (viewer && !isAdmin(viewer)) {
+    const linked = await loadLinkedEntityIdsForVolunteer(viewer);
+    linkedStockIds = linked.stockIds;
+  }
+
+  const formatted = sortStock(items).map((item) => {
+    if (!viewer) return item;
+    const redacted = applyLocationPrivacy(item, viewer, linkedStockIds);
+    return isAdmin(viewer) ? redacted : stripPrivateOwnershipFields(redacted);
+  });
+
+  return ok({ stock: formatted });
 }
 
-export async function createStock({ event }) {
+export async function createStock({ event, auth }) {
+  const authCheck = requireAuth(auth, ["COLLECTION", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+
   const bodyResult = parseJsonBody(event);
   if (!bodyResult.ok) {
     return badRequest(bodyResult.error.code, bodyResult.error.message);
   }
   const body = bodyResult.value;
+
+  const disallowedOwnerField = findDisallowedOwnershipField(body);
+  if (disallowedOwnerField) {
+    return badRequest(
+      "INVALID_FIELD",
+      `Field '${disallowedOwnerField}' cannot be supplied by the client.`
+    );
+  }
 
   const pointResult = validateNonEmptyString(body.collectionPoint, "collectionPoint");
   if (!pointResult.ok) {
@@ -139,6 +183,7 @@ export async function createStock({ event }) {
     quantity: quantityResult.value,
     availableQuantity: quantityResult.value,
     ...(locationResult.value ? { location: locationResult.value } : {}),
+    ...(actor ? { ownerUserId: actor.userId, ownerDisplayName: actor.displayName } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -148,6 +193,7 @@ export async function createStock({ event }) {
     entityType: "STOCK",
     entityId: stockItem.id,
     createdAt: now,
+    ownership: actor ? { ownerUserId: actor.userId } : {},
     metadata: {
       collectionPoint: stockItem.collectionPoint,
       item: stockItem.item,
@@ -194,7 +240,14 @@ export async function createStock({ event }) {
   return created(stockItem);
 }
 
-export async function updateStock({ event, params }) {
+export async function updateStock({ event, params, auth }) {
+  const authCheck = requireAuth(auth, ["COLLECTION", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+  const requireOwnershipCondition = Boolean(actor && !isAdmin(actor));
+
   const idResult = validateId(params?.id, "id");
   if (!idResult.ok) {
     return badRequest(idResult.error.code, idResult.error.message);
@@ -256,6 +309,9 @@ export async function updateStock({ event, params }) {
   if (!existing) {
     return notFound("STOCK_NOT_FOUND", `Stock '${id}' was not found.`);
   }
+  if (actor && !canMutateOwnedRecord(actor, existing.ownerUserId)) {
+    return forbidden("You do not have permission to update this stock record.");
+  }
 
   if (existing.availableQuantity < 0 || existing.availableQuantity > existing.quantity) {
     return conflict(
@@ -295,6 +351,11 @@ export async function updateStock({ event, params }) {
     ":expectedQuantity": existing.quantity,
     ":updatedAt": now,
   };
+  if (requireOwnershipCondition) {
+    conditionParts.push("#ownerUserId = :actorUserId");
+    exprNames["#ownerUserId"] = "ownerUserId";
+    exprValues[":actorUserId"] = actor.userId;
+  }
 
   if (locationChanged) {
     exprNames["#location"] = "location";
@@ -333,6 +394,7 @@ export async function updateStock({ event, params }) {
     entityType: "STOCK",
     entityId: id,
     createdAt: now,
+    ownership: existing.ownerUserId ? { ownerUserId: existing.ownerUserId } : {},
     metadata: {
       collectionPoint: existing.collectionPoint,
       item: existing.item,
@@ -383,6 +445,9 @@ export async function updateStock({ event, params }) {
     const latest = latestResult.Item;
     if (!latest) {
       return notFound("STOCK_NOT_FOUND", `Stock '${id}' was not found.`);
+    }
+    if (actor && !canMutateOwnedRecord(actor, latest.ownerUserId)) {
+      return forbidden("You do not have permission to update this stock record.");
     }
     const latestAllocatedOrDelivered = latest.quantity - latest.availableQuantity;
     if (hasQuantity && newQuantity < latestAllocatedOrDelivered) {

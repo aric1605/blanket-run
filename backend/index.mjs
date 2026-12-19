@@ -11,6 +11,7 @@ import {
   getMatchRecommendations,
 } from "./routes/recommendations.mjs";
 import { createStock, listStock, updateStock } from "./routes/stock.mjs";
+import { resolveAuthContext } from "./utils/auth.mjs";
 import { badRequest, internalError, notFound, ok } from "./utils/response.mjs";
 
 function normalizePath(rawPath) {
@@ -106,10 +107,15 @@ export const handler = async (event, context) => {
         "Access-Control-Allow-Origin":
             "https://blanket-run-z33xul.amplify.app",
         "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
         },
         body: JSON.stringify({ message: "CORS preflight successful" }),
     };
+    }
+
+    const auth = resolveAuthContext(event);
+    if (!auth.ok) {
+      return auth.response;
     }
 
     const pathSegments = path === "/" ? [] : path.split("/").filter(Boolean);
@@ -127,7 +133,7 @@ export const handler = async (event, context) => {
         return match.error;
       }
 
-      return await route.handler({ event, context, params: match.params, query });
+      return await route.handler({ event, context, params: match.params, query, auth });
     }
 
     return notFound("NOT_FOUND", `Route not found: ${method} ${path}`);

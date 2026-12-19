@@ -1,13 +1,17 @@
 import {
   GetCommand,
+  PutCommand,
   QueryCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { docClient, TABLES } from "../db.mjs";
+import { isAdmin, requireAuth } from "../utils/auth.mjs";
 import {
+  ALL_VOLUNTEERS_RECIPIENT,
   DEFAULT_NOTIFICATION_LIMIT,
   MAX_NOTIFICATION_LIMIT,
   MAX_NOTIFICATION_QUERY_PAGES,
+  buildBroadcastReadReceipt,
   formatPublicNotification,
   isNotificationsEnabled,
   validateRecipientKey,
@@ -79,7 +83,61 @@ function decodeCursor(rawCursor, recipientKey) {
   return { ok: true, value: { recipientKey, sortKey: parsed.sortKey } };
 }
 
-export async function listNotifications({ query = {} } = {}) {
+async function queryPartitionBounded(
+  recipientKey,
+  { filterUnread = false, limit = MAX_NOTIFICATION_LIMIT, sortKeyPrefix = null, sortKeyLessThan = null } = {}
+) {
+  const items = [];
+  let startKey;
+  let pages = 0;
+
+  do {
+    pages += 1;
+    const exprNames = { "#recipientKey": "recipientKey" };
+    const exprValues = { ":recipientKey": recipientKey };
+    let keyCondition = "#recipientKey = :recipientKey";
+    if (sortKeyPrefix) {
+      keyCondition += " AND begins_with(#sortKey, :skPrefix)";
+      exprNames["#sortKey"] = "sortKey";
+      exprValues[":skPrefix"] = sortKeyPrefix;
+    } else if (sortKeyLessThan) {
+      keyCondition += " AND #sortKey < :skUpper";
+      exprNames["#sortKey"] = "sortKey";
+      exprValues[":skUpper"] = sortKeyLessThan;
+    }
+
+    const input = {
+      TableName: TABLES.NOTIFICATIONS,
+      KeyConditionExpression: keyCondition,
+      ScanIndexForward: false,
+      Limit: limit,
+      ExpressionAttributeNames: exprNames,
+      ExpressionAttributeValues: exprValues,
+      ...(startKey ? { ExclusiveStartKey: startKey } : {}),
+    };
+    if (filterUnread) {
+      input.FilterExpression = "#isRead = :false";
+      exprNames["#isRead"] = "isRead";
+      exprValues[":false"] = false;
+    }
+
+    const res = await docClient.send(new QueryCommand(input));
+    if (Array.isArray(res.Items)) {
+      items.push(...res.Items);
+    }
+    startKey = res.LastEvaluatedKey;
+  } while (startKey && pages < MAX_NOTIFICATION_QUERY_PAGES && items.length < limit);
+
+  return { items, hasMore: Boolean(startKey) };
+}
+
+export async function listNotifications({ query = {}, auth } = {}) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+
   if (!isNotificationsEnabled()) {
     return ok({
       notifications: [],
@@ -89,8 +147,96 @@ export async function listNotifications({ query = {} } = {}) {
       notificationsEnabled: false,
       disabledReason:
         "In-app notifications are currently disabled (NOTIFICATIONS_ENABLED is not 'true').",
-      identityNote:
-        "Demo-level notifications: recipientKey is not securely authenticated until Phase 15 Cognito.",
+      identityNote: viewer
+        ? "Notifications are isolated to your authenticated identity."
+        : "Demo-level notifications: recipientKey is not securely authenticated until Phase 15 Cognito.",
+    });
+  }
+
+  const limitRes = parseLimit(query.limit);
+  if (!limitRes.ok) {
+    return badRequest(limitRes.error.code, limitRes.error.message);
+  }
+  const limit = limitRes.value;
+
+  let unreadOnly = false;
+  if (query.unreadOnly !== undefined && query.unreadOnly !== "") {
+    if (query.unreadOnly === "true") {
+      unreadOnly = true;
+    } else if (query.unreadOnly !== "false") {
+      return badRequest("INVALID_INPUT", "unreadOnly must be 'true' or 'false'.");
+    }
+  }
+
+  // In REQUIRED auth mode, non-admins NEVER control recipientKey; identity comes strictly from JWT sub.
+  if (viewer && !(isAdmin(viewer) && query.recipientKey)) {
+    const personalKey = `USER:${viewer.userId}`;
+    const wantsBroadcast = viewer.roles.includes("VOLUNTEER") || isAdmin(viewer);
+
+    const [personalRes, broadcastRes, receiptsRes] = await Promise.all([
+      // Exclude "READ#..." receipts at the KeyCondition level ("2026..." < "READ") so receipts
+      // never consume the personal notification limit under ScanIndexForward: false.
+      queryPartitionBounded(personalKey, {
+        sortKeyLessThan: "READ",
+        limit: MAX_NOTIFICATION_LIMIT,
+      }),
+      wantsBroadcast
+        ? queryPartitionBounded(ALL_VOLUNTEERS_RECIPIENT, { limit: MAX_NOTIFICATION_LIMIT })
+        : Promise.resolve({ items: [], hasMore: false }),
+      wantsBroadcast
+        ? queryPartitionBounded(personalKey, { sortKeyPrefix: "READ#", limit: MAX_NOTIFICATION_LIMIT })
+        : Promise.resolve({ items: [], hasMore: false }),
+    ]);
+
+    const readReceipts = new Map();
+    for (const receipt of receiptsRes.items) {
+      if (receipt.recordType === "BROADCAST_READ" && receipt.notificationId) {
+        readReceipts.set(receipt.notificationId, receipt.readAt);
+      }
+    }
+
+    const personalNotifications = personalRes.items
+      .filter((item) => item.recordType !== "BROADCAST_READ")
+      .map((item) => ({ ...item, identityVerified: true }));
+
+    const broadcastNotifications = broadcastRes.items.map((item) => {
+      const readAt = readReceipts.get(item.id);
+      return {
+        ...item,
+        isRead: Boolean(readAt),
+        ...(readAt ? { readAt } : {}),
+        identityVerified: true,
+      };
+    });
+
+    const combined = [...personalNotifications, ...broadcastNotifications].sort((a, b) => {
+      const timeDiff = (Date.parse(b.createdAt || "") || 0) - (Date.parse(a.createdAt || "") || 0);
+      if (timeDiff !== 0) return timeDiff;
+      return String(b.id).localeCompare(String(a.id));
+    });
+
+    const unreadCount = combined.filter((item) => !item.isRead).length;
+    const filtered = unreadOnly ? combined.filter((item) => !item.isRead) : combined;
+    const sliceTruncated = filtered.length > limit;
+    const isTruncated = Boolean(
+      personalRes.hasMore || broadcastRes.hasMore || receiptsRes.hasMore || sliceTruncated
+    );
+    const unreadCountIsExact = !personalRes.hasMore && !broadcastRes.hasMore && !receiptsRes.hasMore;
+
+    return ok({
+      notifications: filtered.slice(0, limit).map(formatPublicNotification),
+      unreadCount,
+      unreadCountIsExact,
+      isTruncated,
+      hasMore: isTruncated,
+      personalTruncated: personalRes.hasMore,
+      broadcastTruncated: broadcastRes.hasMore,
+      receiptsTruncated: receiptsRes.hasMore,
+      nextCursor: null,
+      paginationNote:
+        "Authenticated notifications currently merge up to 100 personal and 100 broadcast items per request. Unified cross-partition cursor pagination is not yet implemented.",
+      notificationsEnabled: true,
+      identityNote: "Notifications are isolated to your authenticated identity.",
     });
   }
 
@@ -100,12 +246,6 @@ export async function listNotifications({ query = {} } = {}) {
   }
   const recipientKey = recipientRes.value;
 
-  const limitRes = parseLimit(query.limit);
-  if (!limitRes.ok) {
-    return badRequest(limitRes.error.code, limitRes.error.message);
-  }
-  const limit = limitRes.value;
-
   let startKey;
   if (query.cursor !== undefined && query.cursor !== "") {
     const cursorRes = decodeCursor(query.cursor, recipientKey);
@@ -113,15 +253,6 @@ export async function listNotifications({ query = {} } = {}) {
       return badRequest(cursorRes.error.code, cursorRes.error.message);
     }
     startKey = cursorRes.value;
-  }
-
-  let unreadOnly = false;
-  if (query.unreadOnly !== undefined && query.unreadOnly !== "") {
-    if (query.unreadOnly === "true") {
-      unreadOnly = true;
-    } else if (query.unreadOnly !== "false") {
-      return badRequest("INVALID_INPUT", "unreadOnly must be 'true' or 'false'.");
-    }
   }
 
   const matched = [];
@@ -217,7 +348,13 @@ export async function listNotifications({ query = {} } = {}) {
   });
 }
 
-export async function markNotificationRead({ event, params }) {
+export async function markNotificationRead({ event, params, auth }) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+
   if (!isNotificationsEnabled()) {
     return errorResponse(
       503,
@@ -246,12 +383,6 @@ export async function markNotificationRead({ event, params }) {
     );
   }
 
-  const recipientRes = validateRecipientKey(body.recipientKey);
-  if (!recipientRes.ok) {
-    return badRequest(recipientRes.error.code, recipientRes.error.message);
-  }
-  const recipientKey = recipientRes.value;
-
   if (typeof body.createdAt !== "string" || Number.isNaN(Date.parse(body.createdAt))) {
     return badRequest("INVALID_INPUT", "createdAt must be a valid ISO timestamp string.");
   }
@@ -262,6 +393,109 @@ export async function markNotificationRead({ event, params }) {
 
   const sortKey = `${body.createdAt}#${id}`;
   const now = new Date().toISOString();
+
+  // In REQUIRED auth mode, non-admins can ONLY mark their own personal notifications or write a per-user broadcast receipt.
+  if (viewer && !isAdmin(viewer)) {
+    const personalKey = `USER:${viewer.userId}`;
+    try {
+      const updated = await docClient.send(
+        new UpdateCommand({
+          TableName: TABLES.NOTIFICATIONS,
+          Key: { recipientKey: personalKey, sortKey },
+          UpdateExpression: "SET #isRead = :true, #readAt = :now",
+          ConditionExpression:
+            "attribute_exists(#recipientKey) AND attribute_exists(#sortKey) AND #isRead = :false",
+          ExpressionAttributeNames: {
+            "#recipientKey": "recipientKey",
+            "#sortKey": "sortKey",
+            "#isRead": "isRead",
+            "#readAt": "readAt",
+          },
+          ExpressionAttributeValues: {
+            ":true": true,
+            ":false": false,
+            ":now": now,
+          },
+          ReturnValues: "ALL_NEW",
+        })
+      );
+      return ok(formatPublicNotification({ ...updated.Attributes, identityVerified: true }));
+    } catch (err) {
+      if (err?.name !== "ConditionalCheckFailedException") {
+        throw err;
+      }
+
+      const personalLatest = await docClient.send(
+        new GetCommand({
+          TableName: TABLES.NOTIFICATIONS,
+          Key: { recipientKey: personalKey, sortKey },
+          ConsistentRead: true,
+        })
+      );
+      if (personalLatest.Item) {
+        return ok(formatPublicNotification({ ...personalLatest.Item, identityVerified: true }));
+      }
+    }
+
+    // Check whether this ID refers to a VOLUNTEER broadcast notification and store a per-user read receipt.
+    if (viewer.roles.includes("VOLUNTEER")) {
+      const broadcastRes = await docClient.send(
+        new GetCommand({
+          TableName: TABLES.NOTIFICATIONS,
+          Key: { recipientKey: ALL_VOLUNTEERS_RECIPIENT, sortKey },
+          ConsistentRead: true,
+        })
+      );
+      if (broadcastRes.Item) {
+        const receipt = buildBroadcastReadReceipt(viewer.userId, id, now);
+        let finalReadAt = now;
+        try {
+          await docClient.send(
+            new PutCommand({
+              TableName: TABLES.NOTIFICATIONS,
+              Item: receipt,
+              ConditionExpression:
+                "attribute_not_exists(#recipientKey) AND attribute_not_exists(#sortKey)",
+              ExpressionAttributeNames: {
+                "#recipientKey": "recipientKey",
+                "#sortKey": "sortKey",
+              },
+            })
+          );
+        } catch (err) {
+          if (err?.name !== "ConditionalCheckFailedException") {
+            throw err;
+          }
+          const existingReceipt = await docClient.send(
+            new GetCommand({
+              TableName: TABLES.NOTIFICATIONS,
+              Key: { recipientKey: receipt.recipientKey, sortKey: receipt.sortKey },
+              ConsistentRead: true,
+            })
+          );
+          if (existingReceipt.Item?.readAt) {
+            finalReadAt = existingReceipt.Item.readAt;
+          }
+        }
+        return ok(
+          formatPublicNotification({
+            ...broadcastRes.Item,
+            isRead: true,
+            readAt: finalReadAt,
+            identityVerified: true,
+          })
+        );
+      }
+    }
+
+    return notFound("NOTIFICATION_NOT_FOUND", `Notification '${id}' was not found.`);
+  }
+
+  const recipientRes = validateRecipientKey(body.recipientKey);
+  if (!recipientRes.ok) {
+    return badRequest(recipientRes.error.code, recipientRes.error.message);
+  }
+  const recipientKey = recipientRes.value;
 
   try {
     const updated = await docClient.send(

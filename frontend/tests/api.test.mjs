@@ -213,4 +213,29 @@ describe('frontend API service (createApiClient)', () => {
       (err) => err.name === 'AbortError'
     )
   })
+
+  it('attaches Authorization Bearer token and invokes onUnauthorized on 401', async () => {
+    let seenAuthHeader = null
+    let unauthorizedCalled = false
+    const client = createApiClient({
+      baseUrl: 'https://api.example.com',
+      getAccessToken: async () => 'test-access-token',
+      onUnauthorized: () => {
+        unauthorizedCalled = true
+      },
+      fetchImpl: async (_url, options) => {
+        seenAuthHeader = options.headers.Authorization
+        return mockResponse(401, {
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+        })
+      },
+    })
+
+    await assert.rejects(
+      () => client.getNeeds(),
+      (err) => err.status === 401 && err.code === 'UNAUTHORIZED'
+    )
+    assert.equal(seenAuthHeader, 'Bearer test-access-token')
+    assert.equal(unauthorizedCalled, true)
+  })
 })

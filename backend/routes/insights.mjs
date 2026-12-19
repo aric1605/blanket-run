@@ -4,6 +4,7 @@ import {
   calculateShortages,
   resolveLowStockThreshold,
 } from "../utils/inventoryIntelligence.mjs";
+import { requireAuth } from "../utils/auth.mjs";
 import { badRequest, ok } from "../utils/response.mjs";
 
 async function scanAllItems(tableName) {
@@ -26,7 +27,12 @@ async function scanAllItems(tableName) {
   return items;
 }
 
-export async function getShortageInsights({ query = {} } = {}) {
+export async function getShortageInsights({ query = {}, auth } = {}) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+
   const thresholdResult = resolveLowStockThreshold(query.threshold);
   if (!thresholdResult.ok) {
     return badRequest(thresholdResult.error.code, thresholdResult.error.message);
