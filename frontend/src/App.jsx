@@ -5,13 +5,13 @@ import './App.css'
 import Shelter from './pages/Shelter'
 import Collection from './pages/Collection'
 import Volunteer from './pages/Volunteer'
+import ActivityHistory from './pages/ActivityHistory'
 
 function App() {
   const [activePage, setActivePage] = useState('Overview')
 
   return (
     <div className="app">
-      {/* Sidebar */}
       <aside className="sidebar">
         <h2 className="logo">Blanket Run</h2>
         <p className="tagline">Winter Relief Network</p>
@@ -32,10 +32,13 @@ function App() {
           <button onClick={() => setActivePage('Volunteer')}>
             Volunteer Dashboard
           </button>
+
+          <button onClick={() => setActivePage('Activity History')}>
+            Activity History
+          </button>
         </nav>
       </aside>
 
-      {/* Main content */}
       <main className="main-content">
         <header>
           <h2>{activePage}</h2>
@@ -43,7 +46,6 @@ function App() {
         </header>
 
         <section className="content">
-          {/* Overview */}
           {activePage === 'Overview' && (
             <div>
               <h1>Make warmth go further.</h1>
@@ -59,7 +61,6 @@ function App() {
                 <div className="card">
                   <h3>Shelter</h3>
                   <p>Create and track supply requests.</p>
-
                   <button onClick={() => setActivePage('Shelter')}>
                     Open Dashboard
                   </button>
@@ -68,7 +69,6 @@ function App() {
                 <div className="card">
                   <h3>Collection Point</h3>
                   <p>Manage available supplies.</p>
-
                   <button onClick={() => setActivePage('Collection')}>
                     Open Dashboard
                   </button>
@@ -77,7 +77,6 @@ function App() {
                 <div className="card">
                   <h3>Volunteer</h3>
                   <p>Connect available stock with shelter needs.</p>
-
                   <button onClick={() => setActivePage('Volunteer')}>
                     Open Dashboard
                   </button>
@@ -86,14 +85,13 @@ function App() {
             </div>
           )}
 
-          {/* Shelter Dashboard */}
           {activePage === 'Shelter' && <Shelter />}
 
-          {/* Collection Dashboard */}
           {activePage === 'Collection' && <Collection />}
 
-          {/* Volunteer Dashboard */}
           {activePage === 'Volunteer' && <Volunteer />}
+
+          {activePage === 'Activity History' && <ActivityHistory />}
         </section>
       </main>
     </div>

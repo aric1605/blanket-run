@@ -1,0 +1,126 @@
+
+.activity-history {
+  width: 100%;
+  color: #1f2937;
+}
+
+.activity-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 28px;
+}
+
+.activity-heading h1 {
+  margin: 0 0 8px;
+  font-size: 28px;
+}
+
+.activity-heading p {
+  margin: 0;
+  color: #6b7280;
+}
+
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.activity-card {
+  display: flex;
+  gap: 16px;
+  padding: 20px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+}
+
+.activity-marker {
+  width: 10px;
+  height: 10px;
+  min-width: 10px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: #2563eb;
+}
+
+.activity-card-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.activity-card-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.activity-card-header h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.activity-card-header span {
+  color: #6b7280;
+  font-size: 13px;
+}
+
+.activity-details p {
+  margin: 8px 0 0;
+  color: #4b5563;
+  font-size: 14px;
+}
+
+.activity-entity {
+  margin: 12px 0 0;
+  color: #9ca3af;
+  font-size: 12px;
+}
+
+.activity-message,
+.activity-empty,
+.activity-error {
+  padding: 28px;
+  text-align: center;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+}
+
+.activity-empty p {
+  color: #6b7280;
+}
+
+.activity-error {
+  color: #b91c1c;
+}
+
+.activity-error button,
+.activity-load-more button {
+  padding: 10px 18px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: white;
+  cursor: pointer;
+}
+
+.activity-load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+}
+
+.activity-load-more button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .activity-card-header {
+    flex-direction: column;
+    gap: 8px;
+  }
+}

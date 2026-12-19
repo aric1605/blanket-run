@@ -1,3 +1,4 @@
+
 function normalizeBaseUrl(rawUrl) {
   return String(rawUrl || '').trim().replace(/\/+$/, '')
 }
@@ -15,6 +16,7 @@ function defaultErrorMessage(status) {
 export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...args) } = {}) {
   async function apiRequest(endpoint, options = {}) {
     const resolvedBaseUrl = normalizeBaseUrl(baseUrl)
+
     if (!resolvedBaseUrl) {
       const configError = new Error(
         'API URL is not configured. Set VITE_API_BASE_URL in frontend/.env.'
@@ -25,11 +27,13 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
 
     const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
     const headers = { ...options.headers }
+
     if (options.body !== undefined && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json'
     }
 
     let response
+
     try {
       response = await fetchImpl(`${resolvedBaseUrl}${normalizedEndpoint}`, {
         ...options,
@@ -39,6 +43,7 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
       if (err?.name === 'AbortError') {
         throw err
       }
+
       const networkError = new Error(
         'Unable to reach the server. Please check your connection and try again.'
       )
@@ -65,12 +70,16 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         data?.error?.message || defaultErrorMessage(response.status)
       )
       error.status = response.status
-      error.code = data?.error?.code || (response.status === 409 ? 'CONFLICT' : 'HTTP_ERROR')
+      error.code =
+        data?.error?.code ||
+        (response.status === 409 ? 'CONFLICT' : 'HTTP_ERROR')
       throw error
     }
 
     if (parseFailed) {
-      const invalidJsonError = new Error('Server returned an invalid JSON response.')
+      const invalidJsonError = new Error(
+        'Server returned an invalid JSON response.'
+      )
       invalidJsonError.status = response.status
       invalidJsonError.code = 'INVALID_JSON_RESPONSE'
       throw invalidJsonError
@@ -112,12 +121,25 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         body: JSON.stringify(updates),
       }),
 
+    // STOCK INSIGHTS
+    getShortageInsights: (threshold, options) => {
+      const hasThreshold =
+        threshold !== undefined && threshold !== null && threshold !== ''
+      const query = hasThreshold
+        ? `?threshold=${encodeURIComponent(threshold)}`
+        : ''
+
+      return apiRequest(`/insights/shortages${query}`, options)
+    },
+
     // CLAIMS
     getClaims: (volunteerName, options) => {
-      const trimmed = typeof volunteerName === 'string' ? volunteerName.trim() : ''
+      const trimmed =
+        typeof volunteerName === 'string' ? volunteerName.trim() : ''
       const query = trimmed
         ? `?volunteerName=${encodeURIComponent(trimmed)}`
         : ''
+
       return apiRequest(`/claims${query}`, options)
     },
     createClaim: (claim, options) =>
@@ -132,6 +154,28 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         method: 'PATCH',
         body: JSON.stringify(updates),
       }),
+
+    // ACTIVITY HISTORY
+    getActivity: (params = {}, options) => {
+      const search = new URLSearchParams()
+
+      for (const [key, value] of Object.entries(params)) {
+        if (
+          value !== undefined &&
+          value !== null &&
+          String(value).trim() !== ''
+        ) {
+          search.set(key, String(value).trim())
+        }
+      }
+
+      const queryString = search.toString()
+
+      return apiRequest(
+        `/activity${queryString ? `?${queryString}` : ''}`,
+        options
+      )
+    },
   }
 }
 
@@ -147,7 +191,9 @@ export const {
   getStock,
   createStock,
   updateStock,
+  getShortageInsights,
   getClaims,
   createClaim,
   updateClaim,
+  getActivity,
 } = defaultClient
