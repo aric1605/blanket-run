@@ -190,7 +190,9 @@ describe("Lambda HTTP API v2.0 router", () => {
       ["DELETE", "/stock"],
       ["PUT", "/stock"],
       ["GET", "/stock/stock-123"],
-      ["GET", "/claims"],
+      ["DELETE", "/claims"],
+      ["PUT", "/claims"],
+      ["GET", "/claims/claim-123"],
       ["GET", "/unknown"],
       ["GET", "/"],
     ];

@@ -1,3 +1,4 @@
+import { createClaim, listClaims, updateClaim } from "./routes/claims.mjs";
 import { createNeed, listNeeds, updateNeed } from "./routes/needs.mjs";
 import { createStock, listStock, updateStock } from "./routes/stock.mjs";
 import { badRequest, internalError, notFound, ok } from "./utils/response.mjs";
@@ -60,6 +61,9 @@ const routes = [
   compileRoute("POST", "/stock", createStock),
   compileRoute("PATCH", "/stock/:id", updateStock),
   // Phase 4 (Person A + Person B): Claims routes (/claims, /claims/:id)
+  compileRoute("GET", "/claims", listClaims),
+  compileRoute("POST", "/claims", createClaim),
+  compileRoute("PATCH", "/claims/:id", updateClaim),
 ];
 
 export const handler = async (event, context) => {
