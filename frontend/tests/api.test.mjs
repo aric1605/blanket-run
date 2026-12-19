@@ -82,6 +82,12 @@ describe('frontend API service (createApiClient)', () => {
     assert.equal(calls[9].url, 'https://example.execute-api.ap-south-1.amazonaws.com/needs/need-1')
     assert.equal(calls[9].options.method, 'PATCH')
     assert.deepEqual(JSON.parse(calls[9].options.body), { isClosed: true })
+
+    await client.getShortageInsights()
+    assert.equal(calls[10].url, 'https://example.execute-api.ap-south-1.amazonaws.com/insights/shortages')
+
+    await client.getShortageInsights(15)
+    assert.equal(calls[11].url, 'https://example.execute-api.ap-south-1.amazonaws.com/insights/shortages?threshold=15')
   })
 
   it('throws MISSING_API_URL when base URL is not configured', async () => {

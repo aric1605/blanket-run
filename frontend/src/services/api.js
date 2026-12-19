@@ -144,6 +144,13 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         method: 'PATCH',
         body: JSON.stringify({ status: 'CANCELLED' }),
       }),
+
+    // INSIGHTS
+    getShortageInsights: (threshold, options) => {
+      const hasThreshold = threshold !== undefined && threshold !== null && threshold !== ''
+      const query = hasThreshold ? `?threshold=${encodeURIComponent(threshold)}` : ''
+      return apiRequest(`/insights/shortages${query}`, options)
+    },
   }
 }
 
@@ -164,4 +171,5 @@ export const {
   createClaim,
   updateClaim,
   cancelClaim,
+  getShortageInsights,
 } = defaultClient

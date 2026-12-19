@@ -235,6 +235,8 @@ describe("PATCH /stock/{id}", () => {
     assert.equal(updateCmd.input.ExpressionAttributeValues[":expectedQuantity"], 30);
     assert.equal(updateCmd.input.ExpressionAttributeValues[":newQuantity"], 40);
     assert.equal(updateCmd.input.ExpressionAttributeValues[":delta"], 10);
+    assert.equal(updateCmd.input.ExpressionAttributeValues[":zero"], 0);
+    assert.ok(updateCmd.input.ConditionExpression.includes("#availableQuantity >= :zero"));
 
     const body = JSON.parse(res.body);
     assert.equal(body.quantity, 40);
@@ -305,14 +307,29 @@ describe("PATCH /stock/{id}", () => {
     assert.equal(JSON.parse(res.body).error.code, "STOCK_NOT_FOUND");
   });
 
+  it("rejects editing stock whose availableQuantity violates bounds", async () => {
+    for (const badAvailable of [-1, 31]) {
+      mock.restoreAll();
+      mock.method(docClient, "send", async () => ({
+        Item: { ...baseStock, availableQuantity: badAvailable },
+      }));
+      const res = await handler(makeEvent("PATCH", "/stock/stock-2b7d44", { quantity: 40 }));
+      assert.equal(res.statusCode, 409);
+      assert.equal(JSON.parse(res.body).error.code, "INVALID_QUANTITY_INVARIANT");
+    }
+  });
+
   it("classifies ConditionalCheckFailedException after concurrent claim as 409 INVALID_QUANTITY_REDUCTION", async () => {
     let getCount = 0;
     mock.method(docClient, "send", async (command) => {
       if (command instanceof GetCommand) {
         getCount += 1;
+        if (getCount === 2) {
+          assert.equal(command.input.ConsistentRead, true);
+        }
         return getCount === 1
-          ? { Item: { ...baseStock } } // reserved: 10
-          : { Item: { ...baseStock, availableQuantity: 10 } }; // reserved: 20 after concurrent claim
+          ? { Item: { ...baseStock } } // allocated/delivered: 10
+          : { Item: { ...baseStock, availableQuantity: 10 } }; // allocated/delivered: 20 after concurrent claim
       }
       throw makeConditionalError();
     });
@@ -320,6 +337,39 @@ describe("PATCH /stock/{id}", () => {
     const res = await handler(makeEvent("PATCH", "/stock/stock-2b7d44", { quantity: 15 }));
     assert.equal(res.statusCode, 409);
     assert.equal(JSON.parse(res.body).error.code, "INVALID_QUANTITY_REDUCTION");
+  });
+
+  it("preserves restored stock when a concurrent claim cancellation occurs during an inventory decrease", async () => {
+    const db = { stock: { ...baseStock } }; // quantity=30, availableQuantity=20 (10 allocated/delivered)
+    let simulatedCancelDone = false;
+
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) {
+        return { Item: { ...db.stock } };
+      }
+      if (command instanceof UpdateCommand) {
+        // Simulate a concurrent claim cancellation restoring 10 units right before Update executes.
+        if (!simulatedCancelDone) {
+          simulatedCancelDone = true;
+          db.stock.availableQuantity += 10; // now 30 available, 0 allocated/delivered
+        }
+        const expected = command.input.ExpressionAttributeValues[":expectedQuantity"];
+        const decrease = command.input.ExpressionAttributeValues[":decrease"];
+        if (db.stock.quantity !== expected || db.stock.availableQuantity < decrease) {
+          throw makeConditionalError();
+        }
+        db.stock.quantity = command.input.ExpressionAttributeValues[":newQuantity"];
+        db.stock.availableQuantity -= decrease;
+        return { Attributes: { ...db.stock } };
+      }
+      throw new Error("Unexpected command");
+    });
+
+    const res = await handler(makeEvent("PATCH", "/stock/stock-2b7d44", { quantity: 15 }));
+    assert.equal(res.statusCode, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.quantity, 15);
+    assert.equal(body.availableQuantity, 15); // restored 10 units preserved, never exceeds quantity
   });
 
   it("classifies ConditionalCheckFailedException after concurrent quantity edit as 409 CONFLICT", async () => {

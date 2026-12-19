@@ -160,11 +160,18 @@ export async function updateStock({ event, params }) {
     return notFound("STOCK_NOT_FOUND", `Stock '${id}' was not found.`);
   }
 
-  const reservedQuantity = existing.quantity - existing.availableQuantity;
-  if (newQuantity < reservedQuantity) {
+  if (existing.availableQuantity < 0 || existing.availableQuantity > existing.quantity) {
+    return conflict(
+      "INVALID_QUANTITY_INVARIANT",
+      "Cannot edit stock because availableQuantity is out of bounds."
+    );
+  }
+
+  const allocatedOrDelivered = existing.quantity - existing.availableQuantity;
+  if (newQuantity < allocatedOrDelivered) {
     return conflict(
       "INVALID_QUANTITY_REDUCTION",
-      `Cannot reduce quantity below reserved quantity (${reservedQuantity}).`
+      `Cannot reduce quantity below allocated/delivered quantity (${allocatedOrDelivered}).`
     );
   }
 
@@ -191,9 +198,11 @@ export async function updateStock({ event, params }) {
       "#quantity = :newQuantity",
       "#availableQuantity = #availableQuantity + :delta"
     );
+    conditionParts.push("#availableQuantity >= :zero");
     exprNames["#availableQuantity"] = "availableQuantity";
     exprValues[":newQuantity"] = newQuantity;
     exprValues[":delta"] = delta;
+    exprValues[":zero"] = 0;
   } else if (delta < 0) {
     const decrease = -delta;
     setParts.push(
@@ -224,22 +233,23 @@ export async function updateStock({ event, params }) {
       throw err;
     }
 
-    // Re-read once to classify the concurrent change accurately.
+    // Re-read strongly consistently to classify the concurrent change accurately.
     const latestResult = await docClient.send(
       new GetCommand({
         TableName: TABLES.STOCK,
         Key: { id },
+        ConsistentRead: true,
       })
     );
     const latest = latestResult.Item;
     if (!latest) {
       return notFound("STOCK_NOT_FOUND", `Stock '${id}' was not found.`);
     }
-    const latestReserved = latest.quantity - latest.availableQuantity;
-    if (newQuantity < latestReserved) {
+    const latestAllocatedOrDelivered = latest.quantity - latest.availableQuantity;
+    if (newQuantity < latestAllocatedOrDelivered) {
       return conflict(
         "INVALID_QUANTITY_REDUCTION",
-        `Cannot reduce quantity below reserved quantity (${latestReserved}).`
+        `Cannot reduce quantity below allocated/delivered quantity (${latestAllocatedOrDelivered}).`
       );
     }
     return conflict(
