@@ -1,75 +1,16 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createClaim,
+  getClaims,
+  getNeeds,
+  getStock,
+  updateClaim,
+} from '../services/api'
 
-import { useMemo, useState } from 'react'
-
-const initialNeeds = [
-  {
-    id: 'need-001',
-    shelterName: 'Hope Shelter',
-    item: 'Blankets',
-    quantity: 40,
-    allocatedQuantity: 10,
-    deliveredQuantity: 5,
-    urgency: 'HIGH',
-  },
-  {
-    id: 'need-002',
-    shelterName: 'Sunrise Shelter',
-    item: 'Winter Jackets',
-    quantity: 25,
-    allocatedQuantity: 0,
-    deliveredQuantity: 0,
-    urgency: 'MEDIUM',
-  },
-  {
-    id: 'need-003',
-    shelterName: 'Care Home',
-    item: 'Food Packets',
-    quantity: 60,
-    allocatedQuantity: 15,
-    deliveredQuantity: 10,
-    urgency: 'LOW',
-  },
-  {
-    id: 'need-004',
-    shelterName: 'Hope Shelter',
-    item: 'Winter Jackets',
-    quantity: 20,
-    allocatedQuantity: 0,
-    deliveredQuantity: 0,
-    urgency: 'HIGH',
-  },
-]
-
-const initialStock = [
-  {
-    id: 'stock-001',
-    collectionPoint: 'Community Centre',
-    item: 'Blankets',
-    quantity: 50,
-    availableQuantity: 35,
-  },
-  {
-    id: 'stock-002',
-    collectionPoint: 'North Relief Hub',
-    item: 'Winter Jackets',
-    quantity: 30,
-    availableQuantity: 30,
-  },
-  {
-    id: 'stock-003',
-    collectionPoint: 'City Warehouse',
-    item: 'Food Packets',
-    quantity: 100,
-    availableQuantity: 85,
-  },
-  {
-    id: 'stock-004',
-    collectionPoint: 'Community Centre',
-    item: 'Winter Jackets',
-    quantity: 15,
-    availableQuantity: 15,
-  },
-]
+const VOLUNTEER_STORAGE_KEY = 'blanketRun_volunteerName'
+const POLL_INTERVAL_MS = 5000
+const CLAIMS_DEBOUNCE_MS = 300
+const ALLOWED_ITEMS = new Set(['BLANKETS', 'JACKETS', 'FOOD', 'MEDICINE'])
 
 const urgencyOrder = { HIGH: 1, MEDIUM: 2, LOW: 3 }
 
@@ -83,6 +24,7 @@ const statusColors = {
   CLAIMED: { background: '#dbeafe', color: '#1d4ed8' },
   PICKED_UP: { background: '#fef3c7', color: '#92400e' },
   DELIVERED: { background: '#dcfce7', color: '#166534' },
+  CANCELLED: { background: '#f1f5f9', color: '#475569' },
 }
 
 const styles = {
@@ -146,70 +88,218 @@ const styles = {
   },
 }
 
+function readStoredVolunteerName() {
+  try {
+    return window.localStorage.getItem(VOLUNTEER_STORAGE_KEY) || 'Alex'
+  } catch {
+    return 'Alex'
+  }
+}
+
+function getRemainingQuantity(need) {
+  return need.remainingQuantity ?? need.quantity - need.allocatedQuantity
+}
+
 function Volunteer() {
-  const [needs, setNeeds] = useState(initialNeeds)
-  const [stock, setStock] = useState(initialStock)
+  const [needs, setNeeds] = useState([])
+  const [stock, setStock] = useState([])
   const [claims, setClaims] = useState([])
 
-  const [volunteerName, setVolunteerName] = useState('Alex')
+  const [volunteerName, setVolunteerName] = useState(readStoredVolunteerName)
   const [selectedNeedId, setSelectedNeedId] = useState('')
   const [selectedStockId, setSelectedStockId] = useState('')
   const [quantity, setQuantity] = useState('')
 
+  const [isLoading, setIsLoading] = useState(true)
+  const [isClaimsLoading, setIsClaimsLoading] = useState(false)
+  const [isSubmittingClaim, setIsSubmittingClaim] = useState(false)
+  const [updatingClaimId, setUpdatingClaimId] = useState(null)
+
   const [message, setMessage] = useState('')
   const [messageType, setMessageType] = useState('success')
 
-  const activeNeeds = useMemo(
-    () =>
-      needs
-        .map((need) => ({
-          ...need,
-          remainingQuantity: need.quantity - need.allocatedQuantity,
-        }))
-        .filter((need) => need.remainingQuantity > 0)
-        .sort((a, b) => urgencyOrder[a.urgency] - urgencyOrder[b.urgency]),
-    [needs]
-  )
+  const isFetchingSharedRef = useRef(false)
+  const claimsRequestIdRef = useRef(0)
+  const volunteerNameRef = useRef(volunteerName)
+  const isMountedRef = useRef(true)
 
-  const selectedNeed = needs.find(
-    (need) => need.id === selectedNeedId
-  )
-
-  const matchingStock = stock
-    .filter(
-      (item) =>
-        selectedNeed &&
-        item.item === selectedNeed.item &&
-        item.availableQuantity > 0
-    )
-    .sort((a, b) => b.availableQuantity - a.availableQuantity)
-
-  const selectedStock = matchingStock.find(
-    (item) => item.id === selectedStockId
-  )
-
-  const suggestedQuantity =
-    selectedNeed && selectedStock
-      ? Math.min(
-          selectedNeed.quantity - selectedNeed.allocatedQuantity,
-          selectedStock.availableQuantity
-        )
-      : 0
-
-  const myClaims = claims.filter(
-    (claim) =>
-      claim.volunteerName.trim().toLowerCase() ===
-      volunteerName.trim().toLowerCase()
-  )
+  useEffect(() => {
+    volunteerNameRef.current = volunteerName
+  }, [volunteerName])
 
   function showMessage(text, type = 'success') {
     setMessage(text)
     setMessageType(type)
   }
 
-  function handleNeedChange(id) {
-    const need = needs.find((item) => item.id === id)
+  function handleVolunteerNameChange(value) {
+    setVolunteerName(value)
+    try {
+      window.localStorage.setItem(VOLUNTEER_STORAGE_KEY, value)
+    } catch {
+      // Ignore storage errors (e.g., restricted browser mode)
+    }
+  }
 
+  const loadClaimsFor = useCallback(async (name, { silent = false } = {}) => {
+    const trimmedName = (name || '').trim()
+    const requestId = claimsRequestIdRef.current + 1
+    claimsRequestIdRef.current = requestId
+
+    if (!trimmedName) {
+      if (isMountedRef.current) {
+        setClaims([])
+        setIsClaimsLoading(false)
+      }
+      return
+    }
+
+    if (!silent) {
+      setIsClaimsLoading(true)
+    }
+
+    try {
+      const data = await getClaims(trimmedName)
+      if (!isMountedRef.current || requestId !== claimsRequestIdRef.current) {
+        return
+      }
+      setClaims(Array.isArray(data?.claims) ? data.claims : [])
+    } catch (err) {
+      if (!isMountedRef.current || requestId !== claimsRequestIdRef.current) {
+        return
+      }
+      showMessage(err.message || 'Failed to load your claims.', 'error')
+    } finally {
+      if (isMountedRef.current && requestId === claimsRequestIdRef.current) {
+        setIsClaimsLoading(false)
+      }
+    }
+  }, [])
+
+  const loadSharedData = useCallback(async ({ silent = false } = {}) => {
+    if (isFetchingSharedRef.current) return
+    isFetchingSharedRef.current = true
+    if (!silent) {
+      setIsLoading(true)
+    }
+
+    try {
+      const [needsData, stockData] = await Promise.all([getNeeds(), getStock()])
+      if (!isMountedRef.current) return
+      setNeeds(Array.isArray(needsData?.needs) ? needsData.needs : [])
+      setStock(Array.isArray(stockData?.stock) ? stockData.stock : [])
+    } catch (err) {
+      if (!isMountedRef.current) return
+      showMessage(err.message || 'Failed to load needs and stock.', 'error')
+    } finally {
+      isFetchingSharedRef.current = false
+      if (isMountedRef.current) {
+        setIsLoading(false)
+      }
+    }
+  }, [])
+
+  const refreshAll = useCallback(
+    async ({ silent = false } = {}) => {
+      await Promise.all([
+        loadSharedData({ silent }),
+        loadClaimsFor(volunteerNameRef.current, { silent }),
+      ])
+    },
+    [loadSharedData, loadClaimsFor]
+  )
+
+  // Initial load + 5s polling for shared needs & stock (and active volunteer claims).
+  useEffect(() => {
+    isMountedRef.current = true
+    const initialTimerId = window.setTimeout(() => {
+      loadSharedData({ silent: true })
+    }, 0)
+
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) {
+        loadSharedData({ silent: true })
+        loadClaimsFor(volunteerNameRef.current, { silent: true })
+      }
+    }, POLL_INTERVAL_MS)
+
+    function handleVisibilityChange() {
+      if (!document.hidden) {
+        loadSharedData({ silent: true })
+        loadClaimsFor(volunteerNameRef.current, { silent: true })
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      isMountedRef.current = false
+      window.clearTimeout(initialTimerId)
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [loadSharedData, loadClaimsFor])
+
+  // Fetch filtered claims when volunteer name changes (debounced).
+  useEffect(() => {
+    const timerId = window.setTimeout(() => {
+      loadClaimsFor(volunteerName)
+    }, CLAIMS_DEBOUNCE_MS)
+
+    return () => {
+      window.clearTimeout(timerId)
+    }
+  }, [volunteerName, loadClaimsFor])
+
+  const activeNeeds = useMemo(
+    () =>
+      needs
+        .filter((need) => ALLOWED_ITEMS.has(need.item))
+        .map((need) => ({
+          ...need,
+          remainingQuantity: getRemainingQuantity(need),
+        }))
+        .filter((need) => need.remainingQuantity > 0)
+        .sort((a, b) => {
+          const rankDiff = (urgencyOrder[a.urgency] ?? 99) - (urgencyOrder[b.urgency] ?? 99)
+          if (rankDiff !== 0) return rankDiff
+          return (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+        }),
+    [needs]
+  )
+
+  const selectedNeed = activeNeeds.find((need) => need.id === selectedNeedId)
+
+  const matchingStock = useMemo(
+    () =>
+      stock
+        .filter(
+          (item) =>
+            selectedNeed &&
+            ALLOWED_ITEMS.has(item.item) &&
+            item.item === selectedNeed.item &&
+            item.availableQuantity > 0
+        )
+        .sort((a, b) => b.availableQuantity - a.availableQuantity),
+    [stock, selectedNeed]
+  )
+
+  const selectedStock = matchingStock.find((item) => item.id === selectedStockId)
+
+  const suggestedQuantity =
+    selectedNeed && selectedStock
+      ? Math.min(selectedNeed.remainingQuantity, selectedStock.availableQuantity)
+      : 0
+
+  function handleNeedChange(id) {
+    if (!id) {
+      setSelectedNeedId('')
+      setSelectedStockId('')
+      setQuantity('')
+      setMessage('')
+      return
+    }
+
+    const need = activeNeeds.find((item) => item.id === id)
     if (!need) return
 
     setSelectedNeedId(id)
@@ -217,52 +307,40 @@ function Volunteer() {
     const availableItems = stock
       .filter(
         (item) =>
+          ALLOWED_ITEMS.has(item.item) &&
           item.item === need.item &&
           item.availableQuantity > 0
       )
       .sort((a, b) => b.availableQuantity - a.availableQuantity)
 
     const firstStock = availableItems[0]
-
     setSelectedStockId(firstStock ? firstStock.id : '')
-
     setQuantity(
       firstStock
-        ? String(
-            Math.min(
-              need.quantity - need.allocatedQuantity,
-              firstStock.availableQuantity
-            )
-          )
+        ? String(Math.min(need.remainingQuantity, firstStock.availableQuantity))
         : ''
     )
-
     setMessage('')
   }
 
   function handleStockChange(id) {
-    const item = stock.find((record) => record.id === id)
-
+    const item = matchingStock.find((record) => record.id === id)
     setSelectedStockId(item ? id : '')
 
     if (selectedNeed && item) {
       setQuantity(
-        String(
-          Math.min(
-            selectedNeed.quantity - selectedNeed.allocatedQuantity,
-            item.availableQuantity
-          )
-        )
+        String(Math.min(selectedNeed.remainingQuantity, item.availableQuantity))
       )
     } else {
       setQuantity('')
     }
   }
 
-  function handleClaim() {
+  async function handleClaim() {
     setMessage('')
 
-    if (!volunteerName.trim()) {
+    const trimmedName = volunteerName.trim()
+    if (!trimmedName) {
       showMessage('Please enter your name.', 'error')
       return
     }
@@ -273,71 +351,64 @@ function Volunteer() {
     }
 
     const claimQuantity = Number(quantity)
-
-    if (
-      !Number.isInteger(claimQuantity) ||
-      claimQuantity <= 0
-    ) {
-      showMessage('Enter a valid quantity greater than zero.', 'error')
+    if (!quantity || !Number.isInteger(claimQuantity) || claimQuantity <= 0) {
+      showMessage('Enter a valid whole number quantity greater than zero.', 'error')
       return
     }
 
     if (
-      claimQuantity > selectedNeed.quantity - selectedNeed.allocatedQuantity ||
+      claimQuantity > selectedNeed.remainingQuantity ||
       claimQuantity > selectedStock.availableQuantity
     ) {
       showMessage('Insufficient stock or remaining need quantity.', 'error')
       return
     }
 
-    const newClaim = {
-      id: `claim-${Date.now()}`,
-      needId: selectedNeed.id,
-      stockId: selectedStock.id,
-      volunteerName: volunteerName.trim(),
-      shelterName: selectedNeed.shelterName,
-      collectionPoint: selectedStock.collectionPoint,
-      item: selectedNeed.item,
-      quantity: claimQuantity,
-      status: 'CLAIMED',
+    setIsSubmittingClaim(true)
+    try {
+      const createdClaim = await createClaim({
+        needId: selectedNeed.id,
+        stockId: selectedStock.id,
+        volunteerName: trimmedName,
+        quantity: claimQuantity,
+      })
+
+      showMessage(
+        `Claim created (${createdClaim.id}): ${createdClaim.quantity} ${createdClaim.item} from ${createdClaim.collectionPoint} for ${createdClaim.shelterName}.`
+      )
+
+      setQuantity('')
+      setSelectedNeedId('')
+      setSelectedStockId('')
+      await refreshAll({ silent: true })
+    } catch (err) {
+      if (err.status === 409) {
+        showMessage(
+          `${err.message} Needs and stock have been refreshed — please review and retry.`,
+          'error'
+        )
+        await refreshAll({ silent: true })
+      } else if (err.status === 404) {
+        showMessage(
+          `${err.message} Refreshing latest needs and stock.`,
+          'error'
+        )
+        setSelectedNeedId('')
+        setSelectedStockId('')
+        setQuantity('')
+        await refreshAll({ silent: true })
+      } else {
+        showMessage(err.message || 'Failed to submit claim.', 'error')
+      }
+    } finally {
+      setIsSubmittingClaim(false)
     }
-
-    setClaims((previous) => [...previous, newClaim])
-
-    setNeeds((previous) =>
-      previous.map((need) =>
-        need.id === selectedNeed.id
-          ? {
-              ...need,
-              allocatedQuantity: need.allocatedQuantity + claimQuantity,
-            }
-          : need
-      )
-    )
-
-    setStock((previous) =>
-      previous.map((item) =>
-        item.id === selectedStock.id
-          ? {
-              ...item,
-              availableQuantity: item.availableQuantity - claimQuantity,
-            }
-          : item
-      )
-    )
-
-    showMessage(
-      `Successfully claimed ${claimQuantity} ${selectedNeed.item}.`
-    )
-
-    setQuantity('')
-    setSelectedNeedId('')
-    setSelectedStockId('')
   }
 
-  function updateClaimStatus(claimId, newStatus) {
-    const claim = claims.find((item) => item.id === claimId)
+  async function updateClaimStatus(claimId, newStatus) {
+    if (updatingClaimId) return
 
+    const claim = claims.find((item) => item.id === claimId)
     if (!claim) return
 
     if (
@@ -348,29 +419,22 @@ function Volunteer() {
       return
     }
 
-    setClaims((previous) =>
-      previous.map((item) =>
-        item.id === claimId
-          ? { ...item, status: newStatus }
-          : item
+    setUpdatingClaimId(claimId)
+    try {
+      const updated = await updateClaim(claimId, { status: newStatus })
+      showMessage(`Claim updated to ${updated.status.replace(/_/g, ' ')}.`)
+      await refreshAll({ silent: true })
+    } catch (err) {
+      showMessage(
+        err.status === 409
+          ? `${err.message} Refreshing latest claim status.`
+          : err.message || 'Failed to update claim status.',
+        'error'
       )
-    )
-
-    if (newStatus === 'DELIVERED') {
-      setNeeds((previous) =>
-        previous.map((need) =>
-          need.id === claim.needId
-            ? {
-                ...need,
-                deliveredQuantity:
-                  need.deliveredQuantity + claim.quantity,
-              }
-            : need
-        )
-      )
+      await refreshAll({ silent: true })
+    } finally {
+      setUpdatingClaimId(null)
     }
-
-    showMessage(`Claim updated to ${newStatus.replace('_', ' ')}.`)
   }
 
   return (
@@ -398,59 +462,89 @@ function Volunteer() {
       )}
 
       <section style={styles.card}>
-        <h2>Your Details</h2>
-        <label htmlFor="volunteer-name">Volunteer Name</label>
-        <input
-          id="volunteer-name"
-          style={{ ...styles.input, maxWidth: '350px', marginTop: '8px' }}
-          value={volunteerName}
-          onChange={(event) => setVolunteerName(event.target.value)}
-          placeholder="Enter your name"
-        />
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div>
+            <h2>Your Details</h2>
+            <label htmlFor="volunteer-name">Volunteer Name</label>
+            <input
+              id="volunteer-name"
+              style={{ ...styles.input, maxWidth: '350px', marginTop: '8px', display: 'block' }}
+              value={volunteerName}
+              onChange={(event) => handleVolunteerNameChange(event.target.value)}
+              placeholder="Enter your name"
+            />
+          </div>
+
+          <button
+            type="button"
+            style={styles.secondaryButton}
+            onClick={() => refreshAll()}
+            disabled={isLoading}
+          >
+            {isLoading ? 'Refreshing...' : 'Refresh Data'}
+          </button>
+        </div>
       </section>
 
       <section style={styles.card}>
         <h2>Active Shelter Needs</h2>
 
-        <div style={styles.grid}>
-          {activeNeeds.map((need) => (
-            <div
-              key={need.id}
-              style={{
-                border: selectedNeedId === need.id
-                  ? '2px solid #2155d6'
-                  : '1px solid #e2e8f0',
-                borderRadius: '9px',
-                padding: '16px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <strong>{need.shelterName}</strong>
-                <span
-                  style={{
-                    ...styles.badge,
-                    ...urgencyColors[need.urgency],
-                  }}
-                >
-                  {need.urgency}
-                </span>
-              </div>
-
-              <h3>{need.item}</h3>
-              <p style={styles.muted}>Requested: {need.quantity}</p>
-              <p style={styles.muted}>Allocated: {need.allocatedQuantity}</p>
-              <p><strong>Remaining: {need.remainingQuantity}</strong></p>
-
-              <button
-                type="button"
-                style={styles.secondaryButton}
-                onClick={() => handleNeedChange(need.id)}
+        {isLoading ? (
+          <p style={styles.muted}>Loading shelter needs...</p>
+        ) : activeNeeds.length === 0 ? (
+          <p style={styles.muted}>No active shelter needs remaining right now.</p>
+        ) : (
+          <div style={styles.grid}>
+            {activeNeeds.map((need) => (
+              <div
+                key={need.id}
+                style={{
+                  border:
+                    selectedNeedId === need.id
+                      ? '2px solid #2155d6'
+                      : '1px solid #e2e8f0',
+                  borderRadius: '9px',
+                  padding: '16px',
+                }}
               >
-                {selectedNeedId === need.id ? 'Selected' : 'Select this need'}
-              </button>
-            </div>
-          ))}
-        </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <strong>{need.shelterName}</strong>
+                  <span
+                    style={{
+                      ...styles.badge,
+                      ...urgencyColors[need.urgency],
+                    }}
+                  >
+                    {need.urgency}
+                  </span>
+                </div>
+
+                <h3>{need.item}</h3>
+                <p style={styles.muted}>Requested: {need.quantity}</p>
+                <p style={styles.muted}>Allocated: {need.allocatedQuantity}</p>
+                <p>
+                  <strong>Remaining: {need.remainingQuantity}</strong>
+                </p>
+
+                <button
+                  type="button"
+                  style={styles.secondaryButton}
+                  onClick={() => handleNeedChange(need.id)}
+                >
+                  {selectedNeedId === need.id ? 'Selected' : 'Select this need'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section style={styles.card}>
@@ -466,9 +560,10 @@ function Volunteer() {
               <div
                 key={item.id}
                 style={{
-                  border: selectedStockId === item.id
-                    ? '2px solid #2155d6'
-                    : '1px solid #e2e8f0',
+                  border:
+                    selectedStockId === item.id
+                      ? '2px solid #2155d6'
+                      : '1px solid #e2e8f0',
                   borderRadius: '9px',
                   padding: '16px',
                 }}
@@ -476,7 +571,9 @@ function Volunteer() {
                 <strong>{item.collectionPoint}</strong>
                 <h3>{item.item}</h3>
                 <p style={styles.muted}>Total: {item.quantity}</p>
-                <p><strong>Available: {item.availableQuantity}</strong></p>
+                <p>
+                  <strong>Available: {item.availableQuantity}</strong>
+                </p>
 
                 <button
                   type="button"
@@ -506,7 +603,7 @@ function Volunteer() {
               <option value="">Select a need</option>
               {activeNeeds.map((need) => (
                 <option key={need.id} value={need.id}>
-                  {need.shelterName} - {need.item}
+                  {need.shelterName} - {need.item} ({need.remainingQuantity} remaining)
                 </option>
               ))}
             </select>
@@ -536,15 +633,14 @@ function Volunteer() {
               id="claim-quantity"
               type="number"
               min="1"
-              max={suggestedQuantity}
+              max={suggestedQuantity || undefined}
+              step="1"
               style={{ ...styles.input, marginTop: '8px' }}
               value={quantity}
               onChange={(event) => setQuantity(event.target.value)}
-              disabled={!selectedStock}
+              disabled={!selectedStock || isSubmittingClaim}
             />
-            <p style={styles.muted}>
-              Suggested quantity: {suggestedQuantity}
-            </p>
+            <p style={styles.muted}>Suggested quantity: {suggestedQuantity}</p>
           </div>
         </div>
 
@@ -553,40 +649,61 @@ function Volunteer() {
           style={{
             ...styles.button,
             marginTop: '18px',
-            opacity: suggestedQuantity > 0 ? 1 : 0.5,
+            opacity: suggestedQuantity > 0 && !isSubmittingClaim ? 1 : 0.5,
           }}
           onClick={handleClaim}
-          disabled={!selectedNeed || !selectedStock || suggestedQuantity <= 0}
+          disabled={
+            !selectedNeed ||
+            !selectedStock ||
+            suggestedQuantity <= 0 ||
+            isSubmittingClaim
+          }
         >
-          Claim Supplies
+          {isSubmittingClaim ? 'Submitting Claim...' : 'Claim Supplies'}
         </button>
       </section>
 
       <section style={styles.card}>
         <h2>My Claims</h2>
 
-        {myClaims.length === 0 ? (
-          <p style={styles.muted}>You have not made any claims yet.</p>
+        {!volunteerName.trim() ? (
+          <p style={styles.muted}>Enter your volunteer name to view your claims.</p>
+        ) : isClaimsLoading && claims.length === 0 ? (
+          <p style={styles.muted}>Loading your claims...</p>
+        ) : claims.length === 0 ? (
+          <p style={styles.muted}>No claims found for &quot;{volunteerName.trim()}&quot;.</p>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '650px' }}>
               <thead>
                 <tr style={{ background: '#f1f5f9', textAlign: 'left' }}>
-                  {['Shelter', 'Item', 'Collection Point', 'Quantity', 'Status', 'Action'].map((heading) => (
-                    <th key={heading} style={{ padding: '12px' }}>{heading}</th>
-                  ))}
+                  {['Shelter', 'Item', 'Collection Point', 'Quantity', 'Status', 'Action'].map(
+                    (heading) => (
+                      <th key={heading} style={{ padding: '12px' }}>
+                        {heading}
+                      </th>
+                    )
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {myClaims.map((claim) => (
+                {claims.map((claim) => (
                   <tr key={claim.id}>
-                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>{claim.shelterName}</td>
-                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>{claim.item}</td>
-                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>{claim.collectionPoint}</td>
-                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>{claim.quantity}</td>
+                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>
+                      {claim.shelterName}
+                    </td>
+                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>
+                      {claim.item}
+                    </td>
+                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>
+                      {claim.collectionPoint}
+                    </td>
+                    <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>
+                      {claim.quantity}
+                    </td>
                     <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>
                       <span style={{ ...styles.badge, ...statusColors[claim.status] }}>
-                        {claim.status.replace('_', ' ')}
+                        {claim.status.replace(/_/g, ' ')}
                       </span>
                     </td>
                     <td style={{ padding: '12px', borderTop: '1px solid #e2e8f0' }}>
@@ -595,8 +712,9 @@ function Volunteer() {
                           type="button"
                           style={styles.secondaryButton}
                           onClick={() => updateClaimStatus(claim.id, 'PICKED_UP')}
+                          disabled={updatingClaimId === claim.id}
                         >
-                          Mark Picked Up
+                          {updatingClaimId === claim.id ? 'Updating...' : 'Mark Picked Up'}
                         </button>
                       )}
                       {claim.status === 'PICKED_UP' && (
@@ -604,8 +722,9 @@ function Volunteer() {
                           type="button"
                           style={styles.secondaryButton}
                           onClick={() => updateClaimStatus(claim.id, 'DELIVERED')}
+                          disabled={updatingClaimId === claim.id}
                         >
-                          Mark Delivered
+                          {updatingClaimId === claim.id ? 'Updating...' : 'Mark Delivered'}
                         </button>
                       )}
                       {claim.status === 'DELIVERED' && (
@@ -623,7 +742,7 @@ function Volunteer() {
       </section>
 
       <p style={{ ...styles.muted, textAlign: 'center' }}>
-        Demo mode: changes reset when you refresh the page.
+        Connected to live backend API (needs and stock refresh every 5 seconds).
       </p>
     </div>
   )

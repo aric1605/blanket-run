@@ -1,84 +1,153 @@
+function normalizeBaseUrl(rawUrl) {
+  return String(rawUrl || '').trim().replace(/\/+$/, '')
+}
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
+function defaultErrorMessage(status) {
+  if (status === 400) return 'Invalid request. Please check your input and try again.'
+  if (status === 404) return 'Requested record was not found.'
+  if (status === 409) {
+    return 'Data changed before this request completed. Please refresh and try again.'
+  }
+  if (status >= 500) return 'Server error. Please try again in a moment.'
+  return `Request failed with status ${status}.`
+}
 
-async function apiRequest(endpoint, options = {}) {
-  if (!API_BASE_URL) {
-    throw new Error(
-      'API URL is not configured. Set VITE_API_BASE_URL in your frontend .env file.'
-    )
+export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...args) } = {}) {
+  async function apiRequest(endpoint, options = {}) {
+    const resolvedBaseUrl = normalizeBaseUrl(baseUrl)
+    if (!resolvedBaseUrl) {
+      const configError = new Error(
+        'API URL is not configured. Set VITE_API_BASE_URL in frontend/.env.'
+      )
+      configError.code = 'MISSING_API_URL'
+      throw configError
+    }
+
+    const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
+    const headers = { ...options.headers }
+    if (options.body !== undefined && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json'
+    }
+
+    let response
+    try {
+      response = await fetchImpl(`${resolvedBaseUrl}${normalizedEndpoint}`, {
+        ...options,
+        headers,
+      })
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw err
+      }
+      const networkError = new Error(
+        'Unable to reach the server. Please check your connection and try again.'
+      )
+      networkError.code = 'NETWORK_ERROR'
+      networkError.isNetworkError = true
+      networkError.cause = err
+      throw networkError
+    }
+
+    const rawText = await response.text()
+    let data = null
+    let parseFailed = false
+
+    if (rawText.length > 0) {
+      try {
+        data = JSON.parse(rawText)
+      } catch {
+        parseFailed = true
+      }
+    }
+
+    if (!response.ok) {
+      const error = new Error(
+        data?.error?.message || defaultErrorMessage(response.status)
+      )
+      error.status = response.status
+      error.code = data?.error?.code || (response.status === 409 ? 'CONFLICT' : 'HTTP_ERROR')
+      throw error
+    }
+
+    if (parseFailed) {
+      const invalidJsonError = new Error('Server returned an invalid JSON response.')
+      invalidJsonError.status = response.status
+      invalidJsonError.code = 'INVALID_JSON_RESPONSE'
+      throw invalidJsonError
+    }
+
+    return data
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
+  return {
+    getHealth: (options) => apiRequest('/health', options),
+
+    // NEEDS
+    getNeeds: (options) => apiRequest('/needs', options),
+    createNeed: (need, options) =>
+      apiRequest('/needs', {
+        ...options,
+        method: 'POST',
+        body: JSON.stringify(need),
+      }),
+    updateNeed: (id, updates, options) =>
+      apiRequest(`/needs/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }),
+
+    // STOCK
+    getStock: (options) => apiRequest('/stock', options),
+    createStock: (stock, options) =>
+      apiRequest('/stock', {
+        ...options,
+        method: 'POST',
+        body: JSON.stringify(stock),
+      }),
+    updateStock: (id, updates, options) =>
+      apiRequest(`/stock/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }),
+
+    // CLAIMS
+    getClaims: (volunteerName, options) => {
+      const trimmed = typeof volunteerName === 'string' ? volunteerName.trim() : ''
+      const query = trimmed
+        ? `?volunteerName=${encodeURIComponent(trimmed)}`
+        : ''
+      return apiRequest(`/claims${query}`, options)
     },
-  })
-
-  const data = await response.json().catch(() => null)
-
-  if (!response.ok) {
-    const error = new Error(
-      data?.error?.message || `Request failed: ${response.status}`
-    )
-
-    error.status = response.status
-    error.code = data?.error?.code
-
-    throw error
+    createClaim: (claim, options) =>
+      apiRequest('/claims', {
+        ...options,
+        method: 'POST',
+        body: JSON.stringify(claim),
+      }),
+    updateClaim: (id, updates, options) =>
+      apiRequest(`/claims/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }),
   }
-
-  return data
 }
 
-// NEEDS
-export const getNeeds = () => apiRequest('/needs')
+const defaultClient = createApiClient({
+  baseUrl: import.meta.env?.VITE_API_BASE_URL,
+})
 
-export const createNeed = (need) =>
-  apiRequest('/needs', {
-    method: 'POST',
-    body: JSON.stringify(need),
-  })
-
-export const updateNeed = (id, updates) =>
-  apiRequest(`/needs/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify(updates),
-  })
-
-// STOCK
-export const getStock = () => apiRequest('/stock')
-
-export const createStock = (stock) =>
-  apiRequest('/stock', {
-    method: 'POST',
-    body: JSON.stringify(stock),
-  })
-
-export const updateStock = (id, updates) =>
-  apiRequest(`/stock/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify(updates),
-  })
-
-// CLAIMS
-export const getClaims = (volunteerName) => {
-  const query = volunteerName
-    ? `?volunteerName=${encodeURIComponent(volunteerName)}`
-    : ''
-
-  return apiRequest(`/claims${query}`)
-}
-
-export const createClaim = (claim) =>
-  apiRequest('/claims', {
-    method: 'POST',
-    body: JSON.stringify(claim),
-  })
-
-export const updateClaim = (id, updates) =>
-  apiRequest(`/claims/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify(updates),
-  })
+export const {
+  getHealth,
+  getNeeds,
+  createNeed,
+  updateNeed,
+  getStock,
+  createStock,
+  updateStock,
+  getClaims,
+  createClaim,
+  updateClaim,
+} = defaultClient

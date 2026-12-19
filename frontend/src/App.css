@@ -366,3 +366,85 @@ header span {
   border-radius: 6px;
   cursor: pointer;
 }
+
+/* API status banners & identity bar */
+.status-banner {
+  padding: 13px 16px;
+  margin-bottom: 20px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.status-banner.success {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.status-banner.error {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.identity-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 16px;
+}
+
+.identity-bar label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.identity-bar input[type='text'] {
+  min-width: 240px;
+  padding: 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font-size: 14px;
+}
+
+.identity-toggle {
+  flex-direction: row !important;
+  align-items: center;
+  font-weight: 500 !important;
+  padding-bottom: 10px;
+}
+
+.panel-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.panel-header-row h2 {
+  font-size: 19px;
+}
+
+.muted-note {
+  color: #64748b;
+  font-size: 13px;
+}
+
+.refresh-button {
+  background: #e8eefc;
+  color: #1d4ed8;
+  border: none;
+  border-radius: 7px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.refresh-button:disabled,
+.need-form button:disabled,
+.edit-need-actions button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

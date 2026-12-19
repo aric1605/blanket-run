@@ -1,25 +1,43 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createNeed, getNeeds, updateNeed } from '../services/api'
 
-import { useState } from 'react'
+const SHELTER_STORAGE_KEY = 'blanketRun_shelterName'
+const POLL_INTERVAL_MS = 5000
+const MAX_QUANTITY = 10000
+
+function readStoredShelterName() {
+  try {
+    return window.localStorage.getItem(SHELTER_STORAGE_KEY) || 'Hope Shelter'
+  } catch {
+    return 'Hope Shelter'
+  }
+}
+
+function getStatus(need) {
+  if (need.status) {
+    return need.status.replace(/_/g, ' ')
+  }
+  if (need.deliveredQuantity === need.quantity) {
+    return 'FULFILLED'
+  }
+  if (need.allocatedQuantity === need.quantity) {
+    return 'FULLY RESERVED'
+  }
+  if (need.allocatedQuantity > 0) {
+    return 'PARTIALLY RESERVED'
+  }
+  return 'OPEN'
+}
+
+function getPercent(part, total) {
+  if (!total || total <= 0) return 0
+  return Math.min(100, Math.max(0, Math.round((part / total) * 100)))
+}
 
 function Shelter() {
-  const [needs, setNeeds] = useState([
-    {
-      id: 1,
-      item: 'BLANKETS',
-      quantity: 100,
-      allocatedQuantity: 40,
-      deliveredQuantity: 20,
-      urgency: 'HIGH',
-    },
-    {
-      id: 2,
-      item: 'JACKETS',
-      quantity: 50,
-      allocatedQuantity: 0,
-      deliveredQuantity: 0,
-      urgency: 'MEDIUM',
-    },
-  ])
+  const [needs, setNeeds] = useState([])
+  const [shelterName, setShelterName] = useState(readStoredShelterName)
+  const [showAllShelters, setShowAllShelters] = useState(false)
 
   const [item, setItem] = useState('BLANKETS')
   const [quantity, setQuantity] = useState('')
@@ -30,30 +48,128 @@ function Shelter() {
   const [editQuantity, setEditQuantity] = useState('')
   const [editUrgency, setEditUrgency] = useState('MEDIUM')
 
-  // Add a new requirement
-  function addNeed(e) {
-    e.preventDefault()
+  // API states
+  const [isLoading, setIsLoading] = useState(true)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [savingId, setSavingId] = useState(null)
+  const [message, setMessage] = useState('')
+  const [messageType, setMessageType] = useState('success')
 
-    if (
-      !quantity ||
-      !Number.isInteger(Number(quantity)) ||
-      Number(quantity) <= 0
-    ) {
-      alert('Please enter a valid positive whole number.')
+  const isFetchingRef = useRef(false)
+  const isMountedRef = useRef(true)
+
+  function showMessage(text, type = 'success') {
+    setMessage(text)
+    setMessageType(type)
+  }
+
+  function handleShelterNameChange(value) {
+    setShelterName(value)
+    try {
+      window.localStorage.setItem(SHELTER_STORAGE_KEY, value)
+    } catch {
+      // Ignore storage errors (e.g., restricted browser mode)
+    }
+  }
+
+  const loadNeeds = useCallback(async ({ silent = false } = {}) => {
+    if (isFetchingRef.current) return
+    isFetchingRef.current = true
+    if (!silent) {
+      setIsLoading(true)
+    }
+
+    try {
+      const data = await getNeeds()
+      if (!isMountedRef.current) return
+      setNeeds(Array.isArray(data?.needs) ? data.needs : [])
+    } catch (err) {
+      if (!isMountedRef.current) return
+      showMessage(err.message || 'Failed to load shelter needs.', 'error')
+    } finally {
+      isFetchingRef.current = false
+      if (isMountedRef.current) {
+        setIsLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    isMountedRef.current = true
+    const initialTimerId = window.setTimeout(() => {
+      loadNeeds({ silent: true })
+    }, 0)
+
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) {
+        loadNeeds({ silent: true })
+      }
+    }, POLL_INTERVAL_MS)
+
+    function handleVisibilityChange() {
+      if (!document.hidden) {
+        loadNeeds({ silent: true })
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      isMountedRef.current = false
+      window.clearTimeout(initialTimerId)
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [loadNeeds])
+
+  const visibleNeeds = useMemo(() => {
+    if (showAllShelters) return needs
+    const normalizedShelter = shelterName.trim().toLowerCase()
+    if (!normalizedShelter) return needs
+    return needs.filter(
+      (need) => (need.shelterName || '').trim().toLowerCase() === normalizedShelter
+    )
+  }, [needs, shelterName, showAllShelters])
+
+  // Add a new requirement
+  async function addNeed(e) {
+    e.preventDefault()
+    setMessage('')
+
+    const trimmedShelter = shelterName.trim()
+    if (!trimmedShelter) {
+      showMessage('Please enter your shelter name before adding a requirement.', 'error')
       return
     }
 
-    const newNeed = {
-      id: Date.now(),
-      item,
-      quantity: Number(quantity),
-      allocatedQuantity: 0,
-      deliveredQuantity: 0,
-      urgency,
+    const parsedQuantity = Number(quantity)
+    if (
+      !quantity ||
+      !Number.isInteger(parsedQuantity) ||
+      parsedQuantity <= 0 ||
+      parsedQuantity > MAX_QUANTITY
+    ) {
+      showMessage(`Please enter a valid whole number between 1 and ${MAX_QUANTITY}.`, 'error')
+      return
     }
 
-    setNeeds((previousNeeds) => [...previousNeeds, newNeed])
-    setQuantity('')
+    setIsSubmitting(true)
+    try {
+      const created = await createNeed({
+        shelterName: trimmedShelter,
+        item,
+        quantity: parsedQuantity,
+        urgency,
+      })
+      setQuantity('')
+      showMessage(
+        `Created requirement for ${created.quantity} ${created.item} (${created.shelterName}).`
+      )
+      await loadNeeds({ silent: true })
+    } catch (err) {
+      showMessage(err.message || 'Failed to create requirement.', 'error')
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   // Start editing
@@ -61,44 +177,66 @@ function Shelter() {
     setEditingId(need.id)
     setEditQuantity(String(need.quantity))
     setEditUrgency(need.urgency)
+    setMessage('')
   }
 
   // Save edited requirement
-  function saveEdit(id) {
+  async function saveEdit(id) {
     const newQuantity = Number(editQuantity)
 
     if (
       !editQuantity ||
       !Number.isInteger(newQuantity) ||
-      newQuantity <= 0
+      newQuantity <= 0 ||
+      newQuantity > MAX_QUANTITY
     ) {
-      alert('Please enter a valid positive whole number.')
+      showMessage(`Please enter a valid whole number between 1 and ${MAX_QUANTITY}.`, 'error')
       return
     }
 
     const needToEdit = needs.find((need) => need.id === id)
+    if (!needToEdit) {
+      showMessage('This requirement is no longer available. Refreshing list.', 'error')
+      setEditingId(null)
+      await loadNeeds({ silent: true })
+      return
+    }
 
     if (newQuantity < needToEdit.allocatedQuantity) {
-      alert(
-        `Quantity cannot be less than the already reserved quantity (${needToEdit.allocatedQuantity}).`
+      showMessage(
+        `Quantity cannot be less than the already reserved quantity (${needToEdit.allocatedQuantity}).`,
+        'error'
       )
       return
     }
 
-    setNeeds((previousNeeds) =>
-      previousNeeds.map((need) =>
-        need.id === id
-          ? {
-              ...need,
-              quantity: newQuantity,
-              urgency: editUrgency,
-            }
-          : need
-      )
-    )
-
-    setEditingId(null)
-    setEditQuantity('')
+    setSavingId(id)
+    try {
+      await updateNeed(id, {
+        quantity: newQuantity,
+        urgency: editUrgency,
+      })
+      setEditingId(null)
+      setEditQuantity('')
+      showMessage('Requirement updated successfully.')
+      await loadNeeds({ silent: true })
+    } catch (err) {
+      if (err.status === 409) {
+        showMessage(
+          `${err.message} Refreshing latest requirement data.`,
+          'error'
+        )
+        await loadNeeds({ silent: true })
+      } else if (err.status === 404) {
+        showMessage(err.message || 'Requirement was not found.', 'error')
+        setEditingId(null)
+        await loadNeeds({ silent: true })
+      } else {
+        showMessage(err.message || 'Failed to update requirement.', 'error')
+      }
+    } finally {
+      setSavingId(null)
+    }
   }
 
   // Cancel editing
@@ -107,47 +245,49 @@ function Shelter() {
     setEditQuantity('')
   }
 
-  // Derive requirement status
-  function getStatus(need) {
-    if (need.deliveredQuantity === need.quantity) {
-      return 'FULFILLED'
-    }
-
-    if (need.allocatedQuantity === need.quantity) {
-      return 'FULLY RESERVED'
-    }
-
-    if (need.allocatedQuantity > 0) {
-      return 'PARTIALLY RESERVED'
-    }
-
-    return 'OPEN'
-  }
-
   // Dashboard statistics
-  const totalRequested = needs.reduce(
-    (sum, need) => sum + need.quantity,
-    0
-  )
-
-  const totalReserved = needs.reduce(
-    (sum, need) => sum + need.allocatedQuantity,
-    0
-  )
-
-  const totalDelivered = needs.reduce(
-    (sum, need) => sum + need.deliveredQuantity,
-    0
-  )
-
-  const activeNeeds = needs.filter(
+  const totalRequested = visibleNeeds.reduce((sum, need) => sum + need.quantity, 0)
+  const totalReserved = visibleNeeds.reduce((sum, need) => sum + need.allocatedQuantity, 0)
+  const totalDelivered = visibleNeeds.reduce((sum, need) => sum + need.deliveredQuantity, 0)
+  const activeNeeds = visibleNeeds.filter(
     (need) => need.deliveredQuantity < need.quantity
   ).length
 
   return (
     <div className="shelter-page">
       <h1>Shelter Dashboard</h1>
-      <p>Manage your shelter's supply requirements.</p>
+      <p>Manage your shelter&apos;s supply requirements (live API, refreshes every 5s).</p>
+
+      {message && (
+        <div role="alert" className={`status-banner ${messageType}`}>
+          {message}
+        </div>
+      )}
+
+      {/* Shelter identity */}
+      <div className="shelter-panel">
+        <div className="identity-bar">
+          <label htmlFor="shelter-name-input">
+            Shelter Name
+            <input
+              id="shelter-name-input"
+              type="text"
+              value={shelterName}
+              onChange={(e) => handleShelterNameChange(e.target.value)}
+              placeholder="Enter shelter name"
+            />
+          </label>
+
+          <label className="identity-toggle">
+            <input
+              type="checkbox"
+              checked={showAllShelters}
+              onChange={(e) => setShowAllShelters(e.target.checked)}
+            />
+            Show all shelters ({needs.length} total)
+          </label>
+        </div>
+      </div>
 
       {/* Summary cards */}
       <div className="shelter-stats">
@@ -197,6 +337,7 @@ function Shelter() {
             <input
               type="number"
               min="1"
+              max={MAX_QUANTITY}
               step="1"
               value={quantity}
               onChange={(e) => setQuantity(e.target.value)}
@@ -218,135 +359,153 @@ function Shelter() {
             </select>
           </label>
 
-          <button type="submit">Add Requirement</button>
+          <button type="submit" disabled={isSubmitting}>
+            {isSubmitting ? 'Adding...' : 'Add Requirement'}
+          </button>
         </form>
       </div>
 
       {/* Requirements list */}
       <div className="shelter-panel">
-        <h2>Your Requirements</h2>
+        <div className="panel-header-row">
+          <h2>
+            {showAllShelters
+              ? 'All Shelter Requirements'
+              : `Requirements for ${shelterName.trim() || 'All Shelters'}`}
+          </h2>
+          <button
+            type="button"
+            className="refresh-button"
+            onClick={() => loadNeeds()}
+            disabled={isLoading}
+          >
+            {isLoading ? 'Loading...' : 'Refresh'}
+          </button>
+        </div>
 
-        {needs.map((need) => (
-          <div className="need-card" key={need.id}>
-            <div className="need-heading">
-              <h3>{need.item}</h3>
-              <span>{getStatus(need)}</span>
-            </div>
+        {isLoading ? (
+          <p className="muted-note">Loading requirements...</p>
+        ) : visibleNeeds.length === 0 ? (
+          <p className="muted-note">
+            No supply requirements found
+            {!showAllShelters && shelterName.trim()
+              ? ` for "${shelterName.trim()}". Create one above or toggle "Show all shelters".`
+              : '.'}
+          </p>
+        ) : (
+          visibleNeeds.map((need) => {
+            const remainingQuantity =
+              need.remainingQuantity ?? need.quantity - need.allocatedQuantity
+            const reservedPercent = getPercent(need.allocatedQuantity, need.quantity)
+            const deliveredPercent = getPercent(need.deliveredQuantity, need.quantity)
 
-            {editingId === need.id ? (
-              /* Edit requirement form */
-              <div className="edit-need-form">
-                <label>
-                  Quantity
-
-                  <input
-                    type="number"
-                    min={Math.max(1, need.allocatedQuantity)}
-                    step="1"
-                    value={editQuantity}
-                    onChange={(e) =>
-                      setEditQuantity(e.target.value)
-                    }
-                  />
-                </label>
-
-                <label>
-                  Urgency
-
-                  <select
-                    value={editUrgency}
-                    onChange={(e) =>
-                      setEditUrgency(e.target.value)
-                    }
-                  >
-                    <option value="HIGH">High</option>
-                    <option value="MEDIUM">Medium</option>
-                    <option value="LOW">Low</option>
-                  </select>
-                </label>
-
-                <div className="edit-need-actions">
-                  <button
-                    type="button"
-                    onClick={() => saveEdit(need.id)}
-                  >
-                    Save Changes
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={cancelEdit}
-                  >
-                    Cancel
-                  </button>
+            return (
+              <div className="need-card" key={need.id}>
+                <div className="need-heading">
+                  <h3>
+                    {need.item} — {need.shelterName}
+                  </h3>
+                  <span>{getStatus(need)}</span>
                 </div>
+
+                {editingId === need.id ? (
+                  /* Edit requirement form */
+                  <div className="edit-need-form">
+                    <label>
+                      Quantity
+
+                      <input
+                        type="number"
+                        min={Math.max(1, need.allocatedQuantity)}
+                        max={MAX_QUANTITY}
+                        step="1"
+                        value={editQuantity}
+                        onChange={(e) => setEditQuantity(e.target.value)}
+                      />
+                    </label>
+
+                    <label>
+                      Urgency
+
+                      <select
+                        value={editUrgency}
+                        onChange={(e) => setEditUrgency(e.target.value)}
+                      >
+                        <option value="HIGH">High</option>
+                        <option value="MEDIUM">Medium</option>
+                        <option value="LOW">Low</option>
+                      </select>
+                    </label>
+
+                    <div className="edit-need-actions">
+                      <button
+                        type="button"
+                        onClick={() => saveEdit(need.id)}
+                        disabled={savingId === need.id}
+                      >
+                        {savingId === need.id ? 'Saving...' : 'Save Changes'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={cancelEdit}
+                        disabled={savingId === need.id}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <p>Requested: {need.quantity}</p>
+                    <p>Reserved: {need.allocatedQuantity}</p>
+                    <p>Delivered: {need.deliveredQuantity}</p>
+                    <p>Urgency: {need.urgency}</p>
+
+                    <button
+                      type="button"
+                      onClick={() => startEditing(need)}
+                    >
+                      Edit Requirement
+                    </button>
+
+                    {/* Reserved progress */}
+                    <div className="progress-section">
+                      <div className="progress-label">
+                        <span>Reserved Progress</span>
+                        <span>{reservedPercent}%</span>
+                      </div>
+
+                      <div className="progress-track">
+                        <div
+                          className="progress-fill reserved-fill"
+                          style={{ width: `${reservedPercent}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Delivered progress */}
+                    <div className="progress-section">
+                      <div className="progress-label">
+                        <span>Delivered Progress</span>
+                        <span>{deliveredPercent}%</span>
+                      </div>
+
+                      <div className="progress-track">
+                        <div
+                          className="progress-fill delivered-fill"
+                          style={{ width: `${deliveredPercent}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <p>Remaining to reserve: {remainingQuantity}</p>
+                  </>
+                )}
               </div>
-            ) : (
-              <>
-                <p>Requested: {need.quantity}</p>
-                <p>Reserved: {need.allocatedQuantity}</p>
-                <p>Delivered: {need.deliveredQuantity}</p>
-                <p>Urgency: {need.urgency}</p>
-
-                <button
-                  type="button"
-                  onClick={() => startEditing(need)}
-                >
-                  Edit Requirement
-                </button>
-
-                {/* Reserved progress */}
-                <div className="progress-section">
-                  <div className="progress-label">
-                    <span>Reserved Progress</span>
-
-                    <span>
-                      {Math.round(
-                        (need.allocatedQuantity / need.quantity) * 100
-                      )}%
-                    </span>
-                  </div>
-
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill reserved-fill"
-                      style={{
-                        width: `${(need.allocatedQuantity / need.quantity) * 100}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {/* Delivered progress */}
-                <div className="progress-section">
-                  <div className="progress-label">
-                    <span>Delivered Progress</span>
-
-                    <span>
-                      {Math.round(
-                        (need.deliveredQuantity / need.quantity) * 100
-                      )}%
-                    </span>
-                  </div>
-
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill delivered-fill"
-                      style={{
-                        width: `${(need.deliveredQuantity / need.quantity) * 100}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <p>
-                  Remaining to reserve:{' '}
-                  {need.quantity - need.allocatedQuantity}
-                </p>
-              </>
-            )}
-          </div>
-        ))}
+            )
+          })
+        )}
       </div>
     </div>
   )
