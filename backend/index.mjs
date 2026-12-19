@@ -1,16 +1,101 @@
+import { createNeed, listNeeds, updateNeed } from "./routes/needs.mjs";
+import { createStock, listStock, updateStock } from "./routes/stock.mjs";
+import { badRequest, internalError, notFound, ok } from "./utils/response.mjs";
 
-export const handler = async (event) => {
-  const response = {
-    message: "Blanket Run backend is running!",
-    status: "healthy",
-  };
+function normalizePath(rawPath) {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    return "/";
+  }
+  const stripped = rawPath.replace(/\/+$/, "");
+  return stripped.length === 0 ? "/" : stripped;
+}
 
-  return {
-    statusCode: 200,
-    headers: {
-      "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-    },
-    body: JSON.stringify(response),
-  };
+function compileRoute(method, pattern, handler) {
+  const segments = pattern === "/" ? [] : pattern.split("/").filter(Boolean);
+  return { method, pattern, segments, handler };
+}
+
+function matchPath(routeSegments, pathSegments) {
+  if (routeSegments.length !== pathSegments.length) {
+    return { matched: false, params: null, error: null };
+  }
+
+  const params = {};
+  for (let i = 0; i < routeSegments.length; i += 1) {
+    const expected = routeSegments[i];
+    const actual = pathSegments[i];
+
+    if (expected.startsWith(":")) {
+      try {
+        params[expected.slice(1)] = decodeURIComponent(actual);
+      } catch {
+        return {
+          matched: true,
+          params: null,
+          error: badRequest("INVALID_PATH_PARAM", "Malformed URL parameter encoding."),
+        };
+      }
+    } else if (expected !== actual) {
+      return { matched: false, params: null, error: null };
+    }
+  }
+
+  return { matched: true, params, error: null };
+}
+
+const routes = [
+  compileRoute("GET", "/health", async () =>
+    ok({
+      status: "healthy",
+      message: "Blanket Run backend is running!",
+      timestamp: new Date().toISOString(),
+    })
+  ),
+  // Phase 2 (Person A): Needs routes (/needs, /needs/:id)
+  compileRoute("GET", "/needs", listNeeds),
+  compileRoute("POST", "/needs", createNeed),
+  compileRoute("PATCH", "/needs/:id", updateNeed),
+  // Phase 3 (Person A): Stock routes (/stock, /stock/:id)
+  compileRoute("GET", "/stock", listStock),
+  compileRoute("POST", "/stock", createStock),
+  compileRoute("PATCH", "/stock/:id", updateStock),
+  // Phase 4 (Person A + Person B): Claims routes (/claims, /claims/:id)
+];
+
+export const handler = async (event, context) => {
+  try {
+    const method = event?.requestContext?.http?.method?.toUpperCase();
+    const path = normalizePath(event?.rawPath);
+    const query = event?.queryStringParameters || {};
+
+    if (!method) {
+      return badRequest(
+        "INVALID_REQUEST",
+        "Missing HTTP method in request event (expected HTTP API payload format 2.0)."
+      );
+    }
+
+    const pathSegments = path === "/" ? [] : path.split("/").filter(Boolean);
+
+    for (const route of routes) {
+      if (route.method !== method) {
+        continue;
+      }
+
+      const match = matchPath(route.segments, pathSegments);
+      if (!match.matched) {
+        continue;
+      }
+      if (match.error) {
+        return match.error;
+      }
+
+      return await route.handler({ event, context, params: match.params, query });
+    }
+
+    return notFound("NOT_FOUND", `Route not found: ${method} ${path}`);
+  } catch (err) {
+    console.error("Unhandled error in Lambda handler:", err);
+    return internalError();
+  }
 };
