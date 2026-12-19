@@ -3,9 +3,13 @@ import {
   GetCommand,
   ScanCommand,
   TransactWriteCommand,
-  UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { docClient, TABLES } from "../db.mjs";
+import {
+  buildActivityEvent,
+  buildActivityPutTransactItem,
+} from "../utils/activity.mjs";
+import { emitNotificationsForActivityEvent } from "../utils/notifications.mjs";
 import {
   badRequest,
   conflict,
@@ -159,6 +163,22 @@ export async function createClaim({ event }) {
     updatedAt: now,
   };
 
+  const activityEvent = buildActivityEvent({
+    eventType: "CLAIM_CREATED",
+    entityType: "CLAIM",
+    entityId: claim.id,
+    createdAt: now,
+    metadata: {
+      shelterName: claim.shelterName,
+      collectionPoint: claim.collectionPoint,
+      item: claim.item,
+      quantity: claim.quantity,
+      reportedActorName: claim.volunteerName,
+      needId,
+      stockId,
+    },
+  });
+
   try {
     await docClient.send(
       new TransactWriteCommand({
@@ -218,6 +238,7 @@ export async function createClaim({ event }) {
               },
             },
           },
+          buildActivityPutTransactItem(activityEvent),
         ],
       })
     );
@@ -251,12 +272,19 @@ export async function createClaim({ event }) {
     if (reasons[2]?.Code === "ConditionalCheckFailed") {
       return conflict("DUPLICATE_ID", "Claim ID conflict. Please retry.");
     }
+    if (reasons[3]?.Code === "ConditionalCheckFailed") {
+      return conflict(
+        "ACTIVITY_CONFLICT",
+        "Activity event could not be recorded due to a conflict. Please retry."
+      );
+    }
     return conflict(
       "CONFLICT",
       "Claim could not be completed due to a concurrent update. Please retry."
     );
   }
 
+  await emitNotificationsForActivityEvent(activityEvent);
   return created(claim);
 }
 
@@ -304,36 +332,88 @@ export async function updateClaim({ event, params }) {
   const now = new Date().toISOString();
 
   if (nextStatus === "PICKED_UP") {
+    const existingRes = await docClient.send(
+      new GetCommand({
+        TableName: TABLES.CLAIMS,
+        Key: { id },
+        ConsistentRead: true,
+      })
+    );
+    const existing = existingRes.Item;
+    if (!existing) {
+      return notFound("CLAIM_NOT_FOUND", `Claim '${id}' was not found.`);
+    }
+    if (existing.status !== "CLAIMED") {
+      return conflict(
+        "INVALID_STATUS_TRANSITION",
+        `Cannot mark claim as PICKED_UP from status '${existing.status}'.`
+      );
+    }
+
+    const activityEvent = buildActivityEvent({
+      eventType: "CLAIM_PICKED_UP",
+      entityType: "CLAIM",
+      entityId: id,
+      createdAt: now,
+      metadata: {
+        shelterName: existing.shelterName,
+        collectionPoint: existing.collectionPoint,
+        item: existing.item,
+        quantity: existing.quantity,
+        reportedActorName: existing.volunteerName,
+        needId: existing.needId,
+        stockId: existing.stockId,
+      },
+    });
+
     try {
-      const updated = await docClient.send(
-        new UpdateCommand({
-          TableName: TABLES.CLAIMS,
-          Key: { id },
-          UpdateExpression:
-            "SET #status = :nextStatus, #pickedUpAt = :now, #updatedAt = :now",
-          ConditionExpression: "attribute_exists(#id) AND #status = :expectedStatus",
-          ExpressionAttributeNames: {
-            "#id": "id",
-            "#status": "status",
-            "#pickedUpAt": "pickedUpAt",
-            "#updatedAt": "updatedAt",
-          },
-          ExpressionAttributeValues: {
-            ":nextStatus": "PICKED_UP",
-            ":expectedStatus": "CLAIMED",
-            ":now": now,
-          },
-          ReturnValues: "ALL_NEW",
+      await docClient.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: TABLES.CLAIMS,
+                Key: { id },
+                UpdateExpression:
+                  "SET #status = :nextStatus, #pickedUpAt = :now, #updatedAt = :now",
+                ConditionExpression:
+                  "attribute_exists(#id) AND #status = :expectedStatus",
+                ExpressionAttributeNames: {
+                  "#id": "id",
+                  "#status": "status",
+                  "#pickedUpAt": "pickedUpAt",
+                  "#updatedAt": "updatedAt",
+                },
+                ExpressionAttributeValues: {
+                  ":nextStatus": "PICKED_UP",
+                  ":expectedStatus": "CLAIMED",
+                  ":now": now,
+                },
+              },
+            },
+            buildActivityPutTransactItem(activityEvent),
+          ],
         })
       );
-      return ok(updated.Attributes);
     } catch (err) {
-      if (err?.name !== "ConditionalCheckFailedException") {
+      if (!isTransactionConflict(err)) {
         throw err;
       }
 
+      const reasons = err.CancellationReasons || [];
+      if (reasons[1]?.Code === "ConditionalCheckFailed") {
+        return conflict(
+          "ACTIVITY_CONFLICT",
+          "Activity event could not be recorded due to a conflict. Please retry."
+        );
+      }
+
       const latestRes = await docClient.send(
-        new GetCommand({ TableName: TABLES.CLAIMS, Key: { id } })
+        new GetCommand({
+          TableName: TABLES.CLAIMS,
+          Key: { id },
+          ConsistentRead: true,
+        })
       );
       if (!latestRes.Item) {
         return notFound("CLAIM_NOT_FOUND", `Claim '${id}' was not found.`);
@@ -343,6 +423,14 @@ export async function updateClaim({ event, params }) {
         `Cannot mark claim as PICKED_UP from status '${latestRes.Item.status}'.`
       );
     }
+
+    await emitNotificationsForActivityEvent(activityEvent);
+    return ok({
+      ...existing,
+      status: "PICKED_UP",
+      pickedUpAt: now,
+      updatedAt: now,
+    });
   }
 
   if (nextStatus === "CANCELLED") {
@@ -359,6 +447,22 @@ export async function updateClaim({ event, params }) {
         `Cannot cancel claim from status '${existing.status}'. Only CLAIMED claims can be cancelled.`
       );
     }
+
+    const cancelActivity = buildActivityEvent({
+      eventType: "CLAIM_CANCELLED",
+      entityType: "CLAIM",
+      entityId: id,
+      createdAt: now,
+      metadata: {
+        shelterName: existing.shelterName,
+        collectionPoint: existing.collectionPoint,
+        item: existing.item,
+        quantity: existing.quantity,
+        reportedActorName: existing.volunteerName,
+        needId: existing.needId,
+        stockId: existing.stockId,
+      },
+    });
 
     try {
       await docClient.send(
@@ -430,6 +534,7 @@ export async function updateClaim({ event, params }) {
                 },
               },
             },
+            buildActivityPutTransactItem(cancelActivity),
           ],
         })
       );
@@ -463,12 +568,19 @@ export async function updateClaim({ event, params }) {
           "Associated need record could not be restored safely."
         );
       }
+      if (reasons[3]?.Code === "ConditionalCheckFailed") {
+        return conflict(
+          "ACTIVITY_CONFLICT",
+          "Activity event could not be recorded due to a conflict. Please retry."
+        );
+      }
       return conflict(
         "CONFLICT",
         "Cancellation could not be completed due to a concurrent update. Please retry."
       );
     }
 
+    await emitNotificationsForActivityEvent(cancelActivity);
     return ok({
       ...existing,
       status: "CANCELLED",
@@ -491,6 +603,22 @@ export async function updateClaim({ event, params }) {
       `Cannot mark claim as DELIVERED from status '${existing.status}'. Claim must be PICKED_UP first.`
     );
   }
+
+  const deliveredActivity = buildActivityEvent({
+    eventType: "CLAIM_DELIVERED",
+    entityType: "CLAIM",
+    entityId: id,
+    createdAt: now,
+    metadata: {
+      shelterName: existing.shelterName,
+      collectionPoint: existing.collectionPoint,
+      item: existing.item,
+      quantity: existing.quantity,
+      reportedActorName: existing.volunteerName,
+      needId: existing.needId,
+      stockId: existing.stockId,
+    },
+  });
 
   try {
     await docClient.send(
@@ -534,6 +662,7 @@ export async function updateClaim({ event, params }) {
               },
             },
           },
+          buildActivityPutTransactItem(deliveredActivity),
         ],
       })
     );
@@ -561,12 +690,19 @@ export async function updateClaim({ event, params }) {
         `Cannot mark claim as DELIVERED from status '${latestRes.Item.status}'.`
       );
     }
+    if (reasons[2]?.Code === "ConditionalCheckFailed") {
+      return conflict(
+        "ACTIVITY_CONFLICT",
+        "Activity event could not be recorded due to a conflict. Please retry."
+      );
+    }
     return conflict(
       "CONFLICT",
       "Delivery could not be completed due to a concurrent update. Please retry."
     );
   }
 
+  await emitNotificationsForActivityEvent(deliveredActivity);
   return ok({
     ...existing,
     status: "DELIVERED",

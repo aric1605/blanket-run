@@ -1,4 +1,9 @@
 import { useEffect, useState } from 'react'
+import LocationFields from '../location/LocationFields'
+import {
+  buildLocationPayload,
+  locationToFormState,
+} from '../location/locationFormUtils'
 import './NeedEditDialog.css'
 
 const MAX_QUANTITY = 10000
@@ -6,6 +11,9 @@ const MAX_QUANTITY = 10000
 function NeedEditDialog({ need, isSaving = false, onSave, onCancel }) {
   const [quantity, setQuantity] = useState(String(need.quantity))
   const [urgency, setUrgency] = useState(need.urgency)
+  const [locationForm, setLocationForm] = useState(() =>
+    locationToFormState(need.location)
+  )
   const [validationError, setValidationError] = useState('')
 
   useEffect(() => {
@@ -46,8 +54,18 @@ function NeedEditDialog({ need, isSaving = false, onSave, onCancel }) {
       return
     }
 
+    const locationResult = buildLocationPayload(locationForm)
+    if (!locationResult.ok) {
+      setValidationError(locationResult.error)
+      return
+    }
+
     setValidationError('')
-    await onSave(need.id, { quantity: parsedQuantity, urgency })
+    const updates = { quantity: parsedQuantity, urgency }
+    if (locationResult.value !== null || need.location) {
+      updates.location = locationResult.value
+    }
+    await onSave(need.id, updates)
   }
 
   return (
@@ -124,6 +142,13 @@ function NeedEditDialog({ need, isSaving = false, onSave, onCancel }) {
               <option value="LOW">Low</option>
             </select>
           </label>
+
+          <LocationFields
+            idPrefix="need-edit-loc"
+            value={locationForm}
+            onChange={setLocationForm}
+            disabled={isSaving}
+          />
 
           <div className="need-edit-actions">
             <button

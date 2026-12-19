@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import LocationFields from '../components/location/LocationFields'
+import {
+  buildLocationPayload,
+  createEmptyLocationForm,
+} from '../components/location/locationFormUtils'
 import NeedCloseAction from '../components/needs/NeedCloseAction'
 import NeedEditDialog from '../components/needs/NeedEditDialog'
 import { createNeed, getNeeds, updateNeed } from '../services/api'
@@ -54,6 +59,7 @@ function Shelter() {
   const [item, setItem] = useState('BLANKETS')
   const [quantity, setQuantity] = useState('')
   const [urgency, setUrgency] = useState('MEDIUM')
+  const [locationForm, setLocationForm] = useState(createEmptyLocationForm)
 
   // Edit dialog & close action states
   const [editingNeedId, setEditingNeedId] = useState(null)
@@ -172,6 +178,12 @@ function Shelter() {
       return
     }
 
+    const locationResult = buildLocationPayload(locationForm)
+    if (!locationResult.ok) {
+      showMessage(locationResult.error, 'error')
+      return
+    }
+
     setIsSubmitting(true)
     let created
     try {
@@ -180,6 +192,7 @@ function Shelter() {
         item,
         quantity: parsedQuantity,
         urgency,
+        ...(locationResult.value ? { location: locationResult.value } : {}),
       })
     } catch (err) {
       setIsSubmitting(false)
@@ -189,6 +202,7 @@ function Shelter() {
 
     setIsSubmitting(false)
     setQuantity('')
+    setLocationForm(createEmptyLocationForm())
     const refreshed = await loadNeeds({ silent: true, suppressError: true })
     showMessage(
       refreshed
@@ -385,6 +399,13 @@ function Shelter() {
             {isSubmitting ? 'Adding...' : 'Add Requirement'}
           </button>
         </form>
+
+        <LocationFields
+          idPrefix="shelter-create-loc"
+          value={locationForm}
+          onChange={setLocationForm}
+          disabled={isSubmitting}
+        />
       </div>
 
       {/* Requirements list */}

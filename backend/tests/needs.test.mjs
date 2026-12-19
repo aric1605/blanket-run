@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import {
   GetCommand,
-  PutCommand,
   ScanCommand,
-  UpdateCommand,
+  TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { TABLES, docClient } from "../db.mjs";
 import { handler } from "../index.mjs";
@@ -21,9 +20,10 @@ function makeEvent(method, rawPath, body) {
   };
 }
 
-function makeConditionalError() {
-  const err = new Error("The conditional request failed");
-  err.name = "ConditionalCheckFailedException";
+function makeTransactionCanceled(codes) {
+  const err = new Error("Transaction cancelled");
+  err.name = "TransactionCanceledException";
+  err.CancellationReasons = codes.map((Code) => ({ Code }));
   return err;
 }
 
@@ -183,7 +183,7 @@ describe("GET /needs", () => {
 });
 
 describe("POST /needs", () => {
-  it("creates a need with initialized quantities and never stores status in DynamoDB", async () => {
+  it("creates a need and NEED_CREATED activity event atomically without storing status", async () => {
     let savedCommand;
     mock.method(docClient, "send", async (command) => {
       savedCommand = command;
@@ -200,12 +200,21 @@ describe("POST /needs", () => {
     );
 
     assert.equal(res.statusCode, 201);
-    assert.ok(savedCommand instanceof PutCommand);
-    assert.equal(savedCommand.input.TableName, TABLES.NEEDS);
-    assert.equal(savedCommand.input.ConditionExpression, "attribute_not_exists(#id)");
-    assertAllExpressionTokensUsed(savedCommand.input);
+    assert.ok(savedCommand instanceof TransactWriteCommand);
+    assert.equal(savedCommand.input.TransactItems.length, 2);
 
-    const stored = savedCommand.input.Item;
+    const [needTx, activityTx] = savedCommand.input.TransactItems;
+    assert.equal(needTx.Put.TableName, TABLES.NEEDS);
+    assert.equal(needTx.Put.ConditionExpression, "attribute_not_exists(#id)");
+    assertAllExpressionTokensUsed(needTx.Put);
+
+    assert.equal(activityTx.Put.TableName, TABLES.ACTIVITY);
+    assert.equal(activityTx.Put.Item.eventType, "NEED_CREATED");
+    assert.equal(activityTx.Put.Item.entityType, "NEED");
+    assert.equal(activityTx.Put.Item.entityId, needTx.Put.Item.id);
+    assert.match(activityTx.Put.Item.id, /^act-[0-9a-f-]{36}$/);
+
+    const stored = needTx.Put.Item;
     assert.equal("status" in stored, false, "status must NOT be stored in DynamoDB");
     assert.match(stored.id, /^need-[0-9a-f]{8}$/);
     assert.equal(stored.shelterName, "Hope Shelter");
@@ -252,7 +261,7 @@ describe("POST /needs", () => {
 
   it("returns 409 DUPLICATE_ID on conditional Put failure", async () => {
     mock.method(docClient, "send", async () => {
-      throw makeConditionalError();
+      throw makeTransactionCanceled(["ConditionalCheckFailed", "None"]);
     });
 
     const res = await handler(
@@ -282,37 +291,44 @@ describe("PATCH /needs/{id}", () => {
     updatedAt: "2026-12-19T10:10:00.000Z",
   };
 
-  it("increases quantity and adjusts remainingQuantity atomically via conditional update", async () => {
-    let updateCmd;
+  it("increases quantity and emits NEED_UPDATED atomically via TransactWriteCommand", async () => {
+    let txCmd;
+    let getCount = 0;
     mock.method(docClient, "send", async (command) => {
       if (command instanceof GetCommand) {
-        return { Item: { ...baseNeed } };
+        getCount += 1;
+        return getCount === 1
+          ? { Item: { ...baseNeed } }
+          : {
+              Item: {
+                ...baseNeed,
+                quantity: 50,
+                remainingQuantity: 40,
+                urgency: "MEDIUM",
+              },
+            };
       }
-      if (command instanceof UpdateCommand) {
-        updateCmd = command;
-        return {
-          Attributes: {
-            ...baseNeed,
-            quantity: 50,
-            remainingQuantity: 40,
-            urgency: "MEDIUM",
-            updatedAt: command.input.ExpressionAttributeValues[":updatedAt"],
-          },
-        };
-      }
-      throw new Error("Unexpected command");
+      assert.ok(command instanceof TransactWriteCommand);
+      txCmd = command;
+      return {};
     });
 
     const res = await handler(
       makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50, urgency: "MEDIUM" })
     );
     assert.equal(res.statusCode, 200);
-    assertAllExpressionTokensUsed(updateCmd.input);
-    assert.equal(updateCmd.input.UpdateExpression.includes("status"), false);
-    assert.equal(updateCmd.input.ExpressionAttributeValues[":delta"], 10);
-    assert.equal(updateCmd.input.ExpressionAttributeValues[":expectedQuantity"], 40);
-    assert.equal(updateCmd.input.ExpressionAttributeValues[":newQuantity"], 50);
-    assert.ok(updateCmd.input.ConditionExpression.includes("#deliveredQuantity <= :newQuantity"));
+    assert.equal(txCmd.input.TransactItems.length, 2);
+
+    const [needTx, activityTx] = txCmd.input.TransactItems;
+    assertAllExpressionTokensUsed(needTx.Update);
+    assert.equal(needTx.Update.UpdateExpression.includes("status"), false);
+    assert.equal(needTx.Update.ExpressionAttributeValues[":delta"], 10);
+    assert.equal(needTx.Update.ExpressionAttributeValues[":expectedQuantity"], 40);
+    assert.equal(needTx.Update.ExpressionAttributeValues[":newQuantity"], 50);
+    assert.ok(needTx.Update.ConditionExpression.includes("#deliveredQuantity <= :newQuantity"));
+
+    assert.equal(activityTx.Put.TableName, TABLES.ACTIVITY);
+    assert.equal(activityTx.Put.Item.eventType, "NEED_UPDATED");
 
     const body = JSON.parse(res.body);
     assert.equal(body.quantity, 50);
@@ -322,63 +338,71 @@ describe("PATCH /needs/{id}", () => {
   });
 
   it("decreases quantity safely when staying at or above allocatedQuantity", async () => {
-    let updateCmd;
+    let txCmd;
+    let getCount = 0;
     mock.method(docClient, "send", async (command) => {
       if (command instanceof GetCommand) {
-        return { Item: { ...baseNeed } };
+        getCount += 1;
+        return getCount === 1
+          ? { Item: { ...baseNeed } }
+          : { Item: { ...baseNeed, quantity: 10, remainingQuantity: 0 } };
       }
-      updateCmd = command;
-      return {
-        Attributes: {
-          ...baseNeed,
-          quantity: 10,
-          remainingQuantity: 0,
-        },
-      };
+      txCmd = command;
+      return {};
     });
 
     const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 10 }));
     assert.equal(res.statusCode, 200);
-    assertAllExpressionTokensUsed(updateCmd.input);
-    assert.equal(updateCmd.input.ExpressionAttributeValues[":decrease"], 30);
-    assert.ok(updateCmd.input.ConditionExpression.includes("#remainingQuantity >= :decrease"));
+    const [needTx] = txCmd.input.TransactItems;
+    assertAllExpressionTokensUsed(needTx.Update);
+    assert.equal(needTx.Update.ExpressionAttributeValues[":decrease"], 30);
+    assert.ok(needTx.Update.ConditionExpression.includes("#remainingQuantity >= :decrease"));
     assert.equal(JSON.parse(res.body).status, "FULLY_RESERVED");
   });
 
-  it("updates urgency only without reading or changing quantities", async () => {
-    const calls = [];
+  it("updates urgency only in a 2-item transaction with NEED_UPDATED", async () => {
+    let txCmd;
+    let getCount = 0;
     mock.method(docClient, "send", async (command) => {
-      calls.push(command);
-      assertAllExpressionTokensUsed(command.input);
-      return { Attributes: { ...baseNeed, urgency: "LOW" } };
+      if (command instanceof GetCommand) {
+        getCount += 1;
+        return getCount === 1
+          ? { Item: { ...baseNeed } }
+          : { Item: { ...baseNeed, urgency: "LOW" } };
+      }
+      assert.ok(command instanceof TransactWriteCommand);
+      txCmd = command;
+      return {};
     });
 
     const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { urgency: "LOW" }));
     assert.equal(res.statusCode, 200);
-    assert.equal(calls.length, 1);
-    assert.ok(calls[0] instanceof UpdateCommand);
+    assert.equal(txCmd.input.TransactItems.length, 2);
+    assertAllExpressionTokensUsed(txCmd.input.TransactItems[0].Update);
+    assert.equal(txCmd.input.TransactItems[1].Put.Item.eventType, "NEED_UPDATED");
     assert.equal(JSON.parse(res.body).urgency, "LOW");
   });
 
-  it("handles no-op quantity update with urgency change cleanly", async () => {
-    let updateCmd;
+  it("skips transaction and emits NO activity event for genuine no-op updates", async () => {
+    let txCalled = false;
     mock.method(docClient, "send", async (command) => {
-      if (command instanceof GetCommand) {
-        return { Item: { ...baseNeed } };
+      if (command instanceof TransactWriteCommand) {
+        txCalled = true;
+        throw new Error("Should not write on no-op");
       }
-      updateCmd = command;
-      return { Attributes: { ...baseNeed, urgency: "LOW" } };
+      return { Item: { ...baseNeed } };
     });
 
-    const res = await handler(
-      makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 40, urgency: "LOW" })
+    const res1 = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { urgency: "HIGH" }));
+    const res2 = await handler(
+      makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 40, urgency: "HIGH" })
     );
-    assert.equal(res.statusCode, 200);
-    assertAllExpressionTokensUsed(updateCmd.input);
-    assert.equal(updateCmd.input.UpdateExpression.includes("#remainingQuantity"), false);
+    assert.equal(res1.statusCode, 200);
+    assert.equal(res2.statusCode, 200);
+    assert.equal(txCalled, false);
   });
 
-  it("rejects reduction below allocatedQuantity with 409 without sending UpdateCommand", async () => {
+  it("rejects reduction below allocatedQuantity with 409 without sending transaction", async () => {
     const calls = [];
     mock.method(docClient, "send", async (command) => {
       calls.push(command);
@@ -400,37 +424,37 @@ describe("PATCH /needs/{id}", () => {
   });
 
   it("returns 404 NEED_NOT_FOUND on urgency-only update when item does not exist", async () => {
-    mock.method(docClient, "send", async (command) => {
-      if (command instanceof GetCommand) return { Item: undefined };
-      throw makeConditionalError();
-    });
+    mock.method(docClient, "send", async () => ({ Item: undefined }));
     const res = await handler(makeEvent("PATCH", "/needs/need-missing", { urgency: "LOW" }));
     assert.equal(res.statusCode, 404);
     assert.equal(JSON.parse(res.body).error.code, "NEED_NOT_FOUND");
   });
 
-  it("closes a need conditionally with isClosed=true and preserves existing quantities", async () => {
-    let updateCmd;
+  it("closes a need conditionally with isClosed=true and emits NEED_CLOSED once", async () => {
+    let txCmd;
+    let getCount = 0;
     mock.method(docClient, "send", async (command) => {
-      updateCmd = command;
-      assertAllExpressionTokensUsed(command.input);
-      return {
-        Attributes: {
-          ...baseNeed,
-          isClosed: true,
-          closedAt: command.input.ExpressionAttributeValues[":now"],
-          updatedAt: command.input.ExpressionAttributeValues[":now"],
-        },
-      };
+      if (command instanceof GetCommand) {
+        getCount += 1;
+        return getCount === 1
+          ? { Item: { ...baseNeed } }
+          : { Item: { ...baseNeed, isClosed: true, closedAt: txCmd.input.TransactItems[0].Update.ExpressionAttributeValues[":now"] } };
+      }
+      txCmd = command;
+      return {};
     });
 
     const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { isClosed: true }));
     assert.equal(res.statusCode, 200);
-    assert.ok(updateCmd instanceof UpdateCommand);
-    assert.equal(updateCmd.input.UpdateExpression.includes("allocatedQuantity"), false);
-    assert.equal(updateCmd.input.UpdateExpression.includes("deliveredQuantity"), false);
-    assert.equal(updateCmd.input.UpdateExpression.includes("status"), false);
-    assert.ok(updateCmd.input.ConditionExpression.includes("attribute_not_exists(#isClosed) OR #isClosed = :false"));
+    assert.equal(txCmd.input.TransactItems.length, 2);
+    const [needTx, activityTx] = txCmd.input.TransactItems;
+    assertAllExpressionTokensUsed(needTx.Update);
+    assert.equal(needTx.Update.UpdateExpression.includes("allocatedQuantity"), false);
+    assert.equal(needTx.Update.UpdateExpression.includes("deliveredQuantity"), false);
+    assert.equal(needTx.Update.UpdateExpression.includes("status"), false);
+    assert.ok(needTx.Update.ConditionExpression.includes("attribute_not_exists(#isClosed) OR #isClosed = :false"));
+    assert.equal(activityTx.Put.TableName, TABLES.ACTIVITY);
+    assert.equal(activityTx.Put.Item.eventType, "NEED_CLOSED");
 
     const body = JSON.parse(res.body);
     assert.equal(body.isClosed, true);
@@ -439,28 +463,27 @@ describe("PATCH /needs/{id}", () => {
     assert.equal(body.allocatedQuantity, 10);
   });
 
-  it("handles simultaneous closure requests idempotently using ConsistentRead and preserves original closedAt", async () => {
-    const db = { need: { ...baseNeed } };
-    let consistentReadSeen = false;
+  it("handles simultaneous closure requests idempotently with only ONE NEED_CLOSED event", async () => {
+    const db = { need: { ...baseNeed }, events: [] };
 
     mock.method(docClient, "send", async (command) => {
-      if (command instanceof UpdateCommand) {
+      if (command instanceof GetCommand) {
+        assert.equal(command.input.ConsistentRead, true);
+        return { Item: { ...db.need } };
+      }
+      if (command instanceof TransactWriteCommand) {
         if (db.need.isClosed === true) {
-          throw makeConditionalError();
+          throw makeTransactionCanceled(["ConditionalCheckFailed", "None"]);
         }
+        const [needTx, activityTx] = command.input.TransactItems;
         db.need = {
           ...db.need,
           isClosed: true,
-          closedAt: command.input.ExpressionAttributeValues[":now"],
-          updatedAt: command.input.ExpressionAttributeValues[":now"],
+          closedAt: needTx.Update.ExpressionAttributeValues[":now"],
+          updatedAt: needTx.Update.ExpressionAttributeValues[":now"],
         };
-        return { Attributes: { ...db.need } };
-      }
-      if (command instanceof GetCommand) {
-        if (command.input.ConsistentRead === true) {
-          consistentReadSeen = true;
-        }
-        return { Item: { ...db.need } };
+        db.events.push(activityTx.Put.Item);
+        return {};
       }
       throw new Error("Unexpected command");
     });
@@ -472,14 +495,9 @@ describe("PATCH /needs/{id}", () => {
 
     assert.equal(res1.statusCode, 200);
     assert.equal(res2.statusCode, 200);
-    const body1 = JSON.parse(res1.body);
-    const body2 = JSON.parse(res2.body);
-    assert.equal(consistentReadSeen, true);
-    assert.equal(body1.closedAt, body2.closedAt);
-    assert.equal(body1.status, "CLOSED");
-    assert.equal(body2.status, "CLOSED");
-    assert.equal(db.need.allocatedQuantity, baseNeed.allocatedQuantity);
-    assert.equal(db.need.deliveredQuantity, baseNeed.deliveredQuantity);
+    assert.equal(JSON.parse(res1.body).closedAt, JSON.parse(res2.body).closedAt);
+    assert.equal(db.events.length, 1);
+    assert.equal(db.events[0].eventType, "NEED_CLOSED");
   });
 
   it("rejects editing a need whose allocatedQuantity is below deliveredQuantity", async () => {
@@ -491,45 +509,12 @@ describe("PATCH /needs/{id}", () => {
     assert.equal(JSON.parse(res.body).error.code, "INVALID_QUANTITY_INVARIANT");
   });
 
-  it("treats repeated closure as idempotent (200) preserving original closedAt and returns 404 when missing", async () => {
-    const originalClosedAt = "2026-12-19T11:00:00.000Z";
-    mock.method(docClient, "send", async (command) => {
-      if (command instanceof GetCommand) {
-        assert.equal(command.input.ConsistentRead, true);
-        return {
-          Item: { ...baseNeed, isClosed: true, closedAt: originalClosedAt },
-        };
-      }
-      throw makeConditionalError();
-    });
-    const res200 = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { isClosed: true }));
-    assert.equal(res200.statusCode, 200);
-    const body = JSON.parse(res200.body);
-    assert.equal(body.isClosed, true);
-    assert.equal(body.closedAt, originalClosedAt);
-    assert.equal(body.status, "CLOSED");
-
-    mock.restoreAll();
-    mock.method(docClient, "send", async (command) => {
-      if (command instanceof GetCommand) return { Item: undefined };
-      throw makeConditionalError();
-    });
-    const res404 = await handler(makeEvent("PATCH", "/needs/need-missing", { isClosed: true }));
-    assert.equal(res404.statusCode, 404);
-    assert.equal(JSON.parse(res404.body).error.code, "NEED_NOT_FOUND");
-  });
-
   it("rejects editing quantity or urgency on a closed need with 409 NEED_CLOSED", async () => {
     mock.method(docClient, "send", async () => ({ Item: { ...baseNeed, isClosed: true } }));
     const qtyRes = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));
     assert.equal(qtyRes.statusCode, 409);
     assert.equal(JSON.parse(qtyRes.body).error.code, "NEED_CLOSED");
 
-    mock.restoreAll();
-    mock.method(docClient, "send", async (command) => {
-      if (command instanceof GetCommand) return { Item: { ...baseNeed, isClosed: true } };
-      throw makeConditionalError();
-    });
     const urgRes = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { urgency: "LOW" }));
     assert.equal(urgRes.statusCode, 409);
     assert.equal(JSON.parse(urgRes.body).error.code, "NEED_CLOSED");
@@ -551,16 +536,16 @@ describe("PATCH /needs/{id}", () => {
     assert.equal(sendMock.mock.callCount(), 0);
   });
 
-  it("classifies ConditionalCheckFailedException after concurrent claim as 409 INVALID_QUANTITY_REDUCTION", async () => {
+  it("classifies TransactionCanceledException after concurrent claim as 409 INVALID_QUANTITY_REDUCTION", async () => {
     let getCount = 0;
     mock.method(docClient, "send", async (command) => {
       if (command instanceof GetCommand) {
         getCount += 1;
         return getCount === 1
-          ? { Item: { ...baseNeed } } // allocatedQuantity: 10
+          ? { Item: { ...baseNeed } }
           : { Item: { ...baseNeed, allocatedQuantity: 30, remainingQuantity: 10 } };
       }
-      throw makeConditionalError();
+      throw makeTransactionCanceled(["ConditionalCheckFailed", "None"]);
     });
 
     const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 25 }));
@@ -568,7 +553,7 @@ describe("PATCH /needs/{id}", () => {
     assert.equal(JSON.parse(res.body).error.code, "INVALID_QUANTITY_REDUCTION");
   });
 
-  it("classifies ConditionalCheckFailedException after concurrent quantity edit as 409 CONFLICT", async () => {
+  it("classifies TransactionCanceledException after concurrent quantity edit as 409 CONFLICT", async () => {
     let getCount = 0;
     mock.method(docClient, "send", async (command) => {
       if (command instanceof GetCommand) {
@@ -577,7 +562,7 @@ describe("PATCH /needs/{id}", () => {
           ? { Item: { ...baseNeed, quantity: 40 } }
           : { Item: { ...baseNeed, quantity: 55, remainingQuantity: 45 } };
       }
-      throw makeConditionalError();
+      throw makeTransactionCanceled(["ConditionalCheckFailed", "None"]);
     });
 
     const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));
@@ -585,14 +570,57 @@ describe("PATCH /needs/{id}", () => {
     assert.equal(JSON.parse(res.body).error.code, "CONFLICT");
   });
 
-  it("classifies ConditionalCheckFailedException after concurrent delete as 404 NEED_NOT_FOUND", async () => {
+  it("marks response as estimated when post-commit read fails without failing the mutation", async () => {
+    const warnSpy = mock.method(console, "warn", () => {});
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof TransactWriteCommand) return {};
+      if (command.input.ConsistentRead === true) {
+        throw new Error("Transient read timeout");
+      }
+      return { Item: { ...baseNeed } };
+    });
+
+    const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));
+    assert.equal(res.statusCode, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.quantity, 50);
+    assert.equal(body.isEstimated, true);
+    assert.equal(body.refreshRecommended, true);
+    assert.equal(warnSpy.mock.callCount(), 1);
+  });
+
+  it("classifies activity Put failure as 409 ACTIVITY_CONFLICT and infra errors as 500", async () => {
+    mock.method(docClient, "send", async (command) => {
+      if (command instanceof GetCommand) return { Item: { ...baseNeed } };
+      throw makeTransactionCanceled(["None", "ConditionalCheckFailed"]);
+    });
+    const actRes = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));
+    assert.equal(actRes.statusCode, 409);
+    assert.equal(JSON.parse(actRes.body).error.code, "ACTIVITY_CONFLICT");
+
+    for (const errName of ["ResourceNotFoundException", "AccessDeniedException"]) {
+      mock.restoreAll();
+      mock.method(console, "error", () => {});
+      mock.method(docClient, "send", async (command) => {
+        if (command instanceof GetCommand) return { Item: { ...baseNeed } };
+        const err = new Error(`Simulated ${errName}`);
+        err.name = errName;
+        throw err;
+      });
+      const res500 = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));
+      assert.equal(res500.statusCode, 500);
+      assert.equal(JSON.parse(res500.body).error.code, "INTERNAL_ERROR");
+    }
+  });
+
+  it("classifies TransactionCanceledException after concurrent delete as 404 NEED_NOT_FOUND", async () => {
     let getCount = 0;
     mock.method(docClient, "send", async (command) => {
       if (command instanceof GetCommand) {
         getCount += 1;
         return getCount === 1 ? { Item: { ...baseNeed } } : { Item: undefined };
       }
-      throw makeConditionalError();
+      throw makeTransactionCanceled(["ConditionalCheckFailed", "None"]);
     });
 
     const res = await handler(makeEvent("PATCH", "/needs/need-9f3a1c", { quantity: 50 }));

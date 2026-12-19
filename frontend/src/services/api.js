@@ -151,6 +151,58 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
       const query = hasThreshold ? `?threshold=${encodeURIComponent(threshold)}` : ''
       return apiRequest(`/insights/shortages${query}`, options)
     },
+
+    // ACTIVITY
+    getActivity: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/activity${queryString ? `?${queryString}` : ''}`, options)
+    },
+
+    // NOTIFICATIONS
+    getNotifications: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/notifications${queryString ? `?${queryString}` : ''}`, options)
+    },
+    markNotificationRead: (id, payload, options) =>
+      apiRequest(`/notifications/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+
+    // RECOMMENDATIONS
+    getMatchRecommendations: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/recommendations/matches${queryString ? `?${queryString}` : ''}`, options)
+    },
+    getDeliveryRecommendations: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/recommendations/deliveries${queryString ? `?${queryString}` : ''}`, options)
+    },
   }
 }
 
@@ -172,4 +224,9 @@ export const {
   updateClaim,
   cancelClaim,
   getShortageInsights,
+  getActivity,
+  getNotifications,
+  markNotificationRead,
+  getMatchRecommendations,
+  getDeliveryRecommendations,
 } = defaultClient

@@ -1,6 +1,15 @@
+import { listActivity } from "./routes/activity.mjs";
 import { createClaim, listClaims, updateClaim } from "./routes/claims.mjs";
 import { getShortageInsights } from "./routes/insights.mjs";
 import { createNeed, listNeeds, updateNeed } from "./routes/needs.mjs";
+import {
+  listNotifications,
+  markNotificationRead,
+} from "./routes/notifications.mjs";
+import {
+  getDeliveryRecommendations,
+  getMatchRecommendations,
+} from "./routes/recommendations.mjs";
 import { createStock, listStock, updateStock } from "./routes/stock.mjs";
 import { badRequest, internalError, notFound, ok } from "./utils/response.mjs";
 
@@ -67,6 +76,14 @@ const routes = [
   compileRoute("PATCH", "/claims/:id", updateClaim),
   // Phase 9 (Person A): Insights routes (/insights/shortages)
   compileRoute("GET", "/insights/shortages", getShortageInsights),
+  // Phase 10 (Person A): Activity history route (/activity)
+  compileRoute("GET", "/activity", listActivity),
+  // Phase 12 (Person A): In-app notifications (/notifications, /notifications/:id)
+  compileRoute("GET", "/notifications", listNotifications),
+  compileRoute("PATCH", "/notifications/:id", markNotificationRead),
+  // Phases 13–14 (Person A): Recommendations
+  compileRoute("GET", "/recommendations/matches", getMatchRecommendations),
+  compileRoute("GET", "/recommendations/deliveries", getDeliveryRecommendations),
 ];
 
 export const handler = async (event, context) => {

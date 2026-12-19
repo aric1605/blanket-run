@@ -88,6 +88,51 @@ describe('frontend API service (createApiClient)', () => {
 
     await client.getShortageInsights(15)
     assert.equal(calls[11].url, 'https://example.execute-api.ap-south-1.amazonaws.com/insights/shortages?threshold=15')
+
+    await client.getActivity({ eventType: 'CLAIM_CREATED', limit: 10, entityId: '' })
+    assert.equal(
+      calls[12].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/activity?eventType=CLAIM_CREATED&limit=10'
+    )
+
+    await client.getNotifications({
+      recipientKey: 'ROLE:ALL_VOLUNTEERS',
+      unreadOnly: 'true',
+      limit: 5,
+      cursor: '',
+    })
+    assert.equal(
+      calls[13].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications?recipientKey=ROLE%3AALL_VOLUNTEERS&unreadOnly=true&limit=5'
+    )
+
+    await client.markNotificationRead('notif-1', {
+      recipientKey: 'ROLE:ALL_VOLUNTEERS',
+      createdAt: '2026-12-19T12:00:00.000Z',
+      isRead: true,
+    })
+    assert.equal(
+      calls[14].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/notif-1'
+    )
+    assert.equal(calls[14].options.method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[14].options.body), {
+      recipientKey: 'ROLE:ALL_VOLUNTEERS',
+      createdAt: '2026-12-19T12:00:00.000Z',
+      isRead: true,
+    })
+
+    await client.getMatchRecommendations({ item: 'BLANKETS', needId: 'need-1' })
+    assert.equal(
+      calls[15].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/recommendations/matches?item=BLANKETS&needId=need-1'
+    )
+
+    await client.getDeliveryRecommendations({ item: 'FOOD', limit: 5, lat: 28.61, lng: 77.2 })
+    assert.equal(
+      calls[16].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/recommendations/deliveries?item=FOOD&limit=5&lat=28.61&lng=77.2'
+    )
   })
 
   it('throws MISSING_API_URL when base URL is not configured', async () => {

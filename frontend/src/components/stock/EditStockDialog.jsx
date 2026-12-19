@@ -1,4 +1,9 @@
 import { useEffect, useState } from 'react'
+import LocationFields from '../location/LocationFields'
+import {
+  buildLocationPayload,
+  locationToFormState,
+} from '../location/locationFormUtils'
 import './EditStockDialog.css'
 
 const MAX_QUANTITY = 10000
@@ -6,6 +11,9 @@ const QUICK_DELTAS = [-10, -5, -1, 1, 5, 10]
 
 function EditStockDialog({ stock, isSaving = false, onSave, onCancel }) {
   const [quantity, setQuantity] = useState(String(stock.quantity))
+  const [locationForm, setLocationForm] = useState(() =>
+    locationToFormState(stock.location)
+  )
   const [validationError, setValidationError] = useState('')
 
   useEffect(() => {
@@ -64,8 +72,18 @@ function EditStockDialog({ stock, isSaving = false, onSave, onCancel }) {
       return
     }
 
+    const locationResult = buildLocationPayload(locationForm)
+    if (!locationResult.ok) {
+      setValidationError(locationResult.error)
+      return
+    }
+
     setValidationError('')
-    await onSave(stock.id, { quantity: parsedQuantity })
+    const updates = { quantity: parsedQuantity }
+    if (locationResult.value !== null || stock.location) {
+      updates.location = locationResult.value
+    }
+    await onSave(stock.id, updates)
   }
 
   return (
@@ -168,6 +186,13 @@ function EditStockDialog({ stock, isSaving = false, onSave, onCancel }) {
               </span>
             </div>
           )}
+
+          <LocationFields
+            idPrefix="stock-edit-loc"
+            value={locationForm}
+            onChange={setLocationForm}
+            disabled={isSaving}
+          />
 
           <div className="stock-edit-actions">
             <button

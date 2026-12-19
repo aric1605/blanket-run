@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import LocationFields from '../components/location/LocationFields'
+import {
+  buildLocationPayload,
+  createEmptyLocationForm,
+} from '../components/location/locationFormUtils'
 import EditStockDialog from '../components/stock/EditStockDialog'
 import { createStock, getStock, updateStock } from '../services/api'
 
@@ -21,6 +26,7 @@ function Collection() {
 
   const [item, setItem] = useState('BLANKETS')
   const [quantity, setQuantity] = useState('')
+  const [locationForm, setLocationForm] = useState(createEmptyLocationForm)
 
   // Edit dialog states
   const [editingStockId, setEditingStockId] = useState(null)
@@ -139,6 +145,12 @@ function Collection() {
       return
     }
 
+    const locationResult = buildLocationPayload(locationForm)
+    if (!locationResult.ok) {
+      showMessage(locationResult.error, 'error')
+      return
+    }
+
     setIsSubmitting(true)
     let created
     try {
@@ -146,6 +158,7 @@ function Collection() {
         collectionPoint: trimmedPoint,
         item,
         quantity: parsedQuantity,
+        ...(locationResult.value ? { location: locationResult.value } : {}),
       })
     } catch (err) {
       setIsSubmitting(false)
@@ -155,6 +168,7 @@ function Collection() {
 
     setIsSubmitting(false)
     setQuantity('')
+    setLocationForm(createEmptyLocationForm())
     const refreshed = await loadStock({ silent: true, suppressError: true })
     showMessage(
       refreshed
@@ -286,6 +300,13 @@ function Collection() {
             {isSubmitting ? 'Adding...' : 'Add Stock'}
           </button>
         </form>
+
+        <LocationFields
+          idPrefix="collection-create-loc"
+          value={locationForm}
+          onChange={setLocationForm}
+          disabled={isSubmitting}
+        />
       </div>
 
       {/* Stock records */}
