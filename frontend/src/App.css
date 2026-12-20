@@ -441,6 +441,11 @@ header span {
   cursor: pointer;
   font-weight: 600;
 }
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
 
 .refresh-button:disabled,
 .need-form button:disabled,

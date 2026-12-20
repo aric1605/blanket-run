@@ -4,12 +4,25 @@ function normalizeBaseUrl(rawUrl) {
 
 function defaultErrorMessage(status) {
   if (status === 400) return 'Invalid request. Please check your input and try again.'
+  if (status === 401) return 'Authentication required. Please sign in and try again.'
+  if (status === 403) return 'You do not have permission to perform this action.'
   if (status === 404) return 'Requested record was not found.'
   if (status === 409) {
     return 'Data changed before this request completed. Please refresh and try again.'
   }
   if (status >= 500) return 'Server error. Please try again in a moment.'
   return `Request failed with status ${status}.`
+}
+
+function buildQueryString(params = {}) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      search.set(key, String(value).trim())
+    }
+  }
+  const encoded = search.toString()
+  return encoded ? `?${encoded}` : ''
 }
 
 export function createApiClient({
@@ -82,7 +95,8 @@ export function createApiClient({
         data?.error?.message || defaultErrorMessage(response.status)
       )
       error.status = response.status
-      error.code = data?.error?.code || (response.status === 409 ? 'CONFLICT' : 'HTTP_ERROR')
+      error.code =
+        data?.error?.code || (response.status === 409 ? 'CONFLICT' : 'HTTP_ERROR')
       throw error
     }
 
@@ -138,9 +152,7 @@ export function createApiClient({
     // CLAIMS
     getClaims: (volunteerName, options) => {
       const trimmed = typeof volunteerName === 'string' ? volunteerName.trim() : ''
-      const query = trimmed
-        ? `?volunteerName=${encodeURIComponent(trimmed)}`
-        : ''
+      const query = trimmed ? `?volunteerName=${encodeURIComponent(trimmed)}` : ''
       return apiRequest(`/claims${query}`, options)
     },
     createClaim: (claim, options) =>
@@ -169,29 +181,13 @@ export function createApiClient({
       return apiRequest(`/insights/shortages${query}`, options)
     },
 
-    // ACTIVITY
-    getActivity: (params = {}, options) => {
-      const search = new URLSearchParams()
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null && String(value).trim() !== '') {
-          search.set(key, String(value).trim())
-        }
-      }
-      const queryString = search.toString()
-      return apiRequest(`/activity${queryString ? `?${queryString}` : ''}`, options)
-    },
+    // ACTIVITY HISTORY
+    getActivity: (params = {}, options) =>
+      apiRequest(`/activity${buildQueryString(params)}`, options),
 
-    // NOTIFICATIONS
-    getNotifications: (params = {}, options) => {
-      const search = new URLSearchParams()
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null && String(value).trim() !== '') {
-          search.set(key, String(value).trim())
-        }
-      }
-      const queryString = search.toString()
-      return apiRequest(`/notifications${queryString ? `?${queryString}` : ''}`, options)
-    },
+    // IN-APP NOTIFICATIONS
+    getNotifications: (params = {}, options) =>
+      apiRequest(`/notifications${buildQueryString(params)}`, options),
     markNotificationRead: (id, payload, options) =>
       apiRequest(`/notifications/${encodeURIComponent(id)}`, {
         ...options,
@@ -200,28 +196,12 @@ export function createApiClient({
       }),
 
     // RECOMMENDATIONS
-    getMatchRecommendations: (params = {}, options) => {
-      const search = new URLSearchParams()
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null && String(value).trim() !== '') {
-          search.set(key, String(value).trim())
-        }
-      }
-      const queryString = search.toString()
-      return apiRequest(`/recommendations/matches${queryString ? `?${queryString}` : ''}`, options)
-    },
-    getDeliveryRecommendations: (params = {}, options) => {
-      const search = new URLSearchParams()
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null && String(value).trim() !== '') {
-          search.set(key, String(value).trim())
-        }
-      }
-      const queryString = search.toString()
-      return apiRequest(`/recommendations/deliveries${queryString ? `?${queryString}` : ''}`, options)
-    },
+    getMatchRecommendations: (params = {}, options) =>
+      apiRequest(`/recommendations/matches${buildQueryString(params)}`, options),
+    getDeliveryRecommendations: (params = {}, options) =>
+      apiRequest(`/recommendations/deliveries${buildQueryString(params)}`, options),
 
-    // SNS EXTERNAL NOTIFICATION PREFERENCES (Phase 16)
+    // EXTERNAL SNS NOTIFICATION PREFERENCES
     getNotificationPreferences: (options) =>
       apiRequest('/notifications/preferences', options),
     updateNotificationPreferences: (payload, options) =>
@@ -242,17 +222,11 @@ export function createApiClient({
         method: 'DELETE',
       }),
 
-    // IMPACT ANALYTICS (Phase 17)
-    getImpactAnalytics: (params = {}, options) => {
-      const search = new URLSearchParams()
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null && String(value).trim() !== '') {
-          search.set(key, String(value).trim())
-        }
-      }
-      const queryString = search.toString()
-      return apiRequest(`/analytics/impact${queryString ? `?${queryString}` : ''}`, options)
-    },
+    // IMPACT ANALYTICS
+    getImpactAnalytics: (params = {}, options) =>
+      apiRequest(`/analytics/impact${buildQueryString(params)}`, options),
+
+    // AUTHENTICATION HOOKS
     setAuthTokenProvider: (provider) => {
       tokenProvider = typeof provider === 'function' ? provider : null
     },

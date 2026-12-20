@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useAuth } from '../components/auth/useAuth'
+import { formatLocationLabel } from '../components/location/formatLocation'
 import LocationFields from '../components/location/LocationFields'
 import {
   buildLocationPayload,
@@ -52,9 +54,12 @@ function formatTimestamp(isoString) {
 }
 
 function Shelter() {
+  const { isRequired, user } = useAuth()
   const [needs, setNeeds] = useState([])
-  const [shelterName, setShelterName] = useState(readStoredShelterName)
-  const [showAllShelters, setShowAllShelters] = useState(false)
+  const [shelterName, setShelterName] = useState(
+    () => (isRequired && user?.displayName) || readStoredShelterName()
+  )
+  const [showAllShelters, setShowAllShelters] = useState(isRequired)
 
   const [item, setItem] = useState('BLANKETS')
   const [quantity, setQuantity] = useState('')
@@ -470,6 +475,9 @@ function Shelter() {
                 <p>Reserved: {need.allocatedQuantity}</p>
                 <p>Delivered: {need.deliveredQuantity}</p>
                 <p>Urgency: {need.urgency}</p>
+                {formatLocationLabel(need.location) && (
+                  <p>Location: {formatLocationLabel(need.location)}</p>
+                )}
                 {isClosed && (
                   <p className="muted-note">
                     Closed{need.closedAt ? ` on ${formatTimestamp(need.closedAt)}` : ''} — no
@@ -478,28 +486,32 @@ function Shelter() {
                   </p>
                 )}
 
-                {!isClosed && !isFulfilled && (
+                {!isClosed && !isFulfilled && (need.canEdit !== false || need.canClose !== false) && (
                   <div className="need-card-actions">
-                    <button
-                      type="button"
-                      className="need-edit-open-btn"
-                      onClick={() => {
-                        if (isRowBusy) return
-                        setMessage('')
-                        setEditingNeedId(need.id)
-                      }}
-                      disabled={isRowBusy}
-                    >
-                      Edit Requirement
-                    </button>
+                    {need.canEdit !== false && (
+                      <button
+                        type="button"
+                        className="need-edit-open-btn"
+                        onClick={() => {
+                          if (isRowBusy) return
+                          setMessage('')
+                          setEditingNeedId(need.id)
+                        }}
+                        disabled={isRowBusy}
+                      >
+                        Edit Requirement
+                      </button>
+                    )}
 
-                    <NeedCloseAction
-                      need={need}
-                      disabled={isSavingThisNeed}
-                      onClosingChange={handleClosingChange}
-                      onClosed={handleNeedClosed}
-                      onError={handleNeedCloseError}
-                    />
+                    {need.canClose !== false && (
+                      <NeedCloseAction
+                        need={need}
+                        disabled={isSavingThisNeed}
+                        onClosingChange={handleClosingChange}
+                        onClosed={handleNeedClosed}
+                        onError={handleNeedCloseError}
+                      />
+                    )}
                   </div>
                 )}
 

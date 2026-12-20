@@ -1,13 +1,16 @@
-
 import { useState } from 'react'
 import './App.css'
 
+import ImpactAnalytics from './components/analytics/ImpactAnalytics'
 import { AuthProvider } from './components/auth/AuthContext'
 import AuthGate from './components/auth/AuthGate'
 import AuthStatusBar from './components/auth/AuthStatusBar'
 import { useAuth } from './components/auth/useAuth'
-import Shelter from './pages/Shelter'
+import ExternalNotificationPreferences from './components/notifications/ExternalNotificationPreferences'
+import NotificationBell from './components/notifications/NotificationBell'
+import ActivityHistory from './pages/ActivityHistory'
 import Collection from './pages/Collection'
+import Shelter from './pages/Shelter'
 import Volunteer from './pages/Volunteer'
 
 function AppShell() {
@@ -23,7 +26,6 @@ function AppShell() {
 
   return (
     <div className="app">
-      {/* Sidebar */}
       <aside className="sidebar">
         <h2 className="logo">Blanket Run</h2>
         <p className="tagline">Winter Relief Network</p>
@@ -50,18 +52,32 @@ function AppShell() {
               Volunteer Dashboard
             </button>
           )}
+
+          <button onClick={() => setActivePage('Activity History')}>
+            Activity History
+          </button>
+
+          <button onClick={() => setActivePage('Impact Analytics')}>
+            Impact Analytics
+          </button>
+
+          <button onClick={() => setActivePage('Notification Settings')}>
+            Notification Settings
+          </button>
         </nav>
       </aside>
 
-      {/* Main content */}
       <main className="main-content">
         <header>
           <h2>{activePage}</h2>
-          <AuthStatusBar />
+
+          <div className="header-actions">
+            <NotificationBell />
+            <AuthStatusBar />
+          </div>
         </header>
 
         <section className="content">
-          {/* Overview */}
           {activePage === 'Overview' && (
             <div>
               <h1>Make warmth go further.</h1>
@@ -78,7 +94,6 @@ function AppShell() {
                   <div className="card">
                     <h3>Shelter</h3>
                     <p>Create and track supply requests.</p>
-
                     <button onClick={() => setActivePage('Shelter')}>
                       Open Dashboard
                     </button>
@@ -89,7 +104,6 @@ function AppShell() {
                   <div className="card">
                     <h3>Collection Point</h3>
                     <p>Manage available supplies.</p>
-
                     <button onClick={() => setActivePage('Collection')}>
                       Open Dashboard
                     </button>
@@ -100,24 +114,52 @@ function AppShell() {
                   <div className="card">
                     <h3>Volunteer</h3>
                     <p>Connect available stock with shelter needs.</p>
-
                     <button onClick={() => setActivePage('Volunteer')}>
                       Open Dashboard
                     </button>
                   </div>
                 )}
+
+                <div className="card">
+                  <h3>Activity History</h3>
+                  <p>Review platform events and lifecycle updates.</p>
+                  <button onClick={() => setActivePage('Activity History')}>
+                    View Activity
+                  </button>
+                </div>
+
+                <div className="card">
+                  <h3>Impact Analytics</h3>
+                  <p>Track deliveries, demand coverage, and durations.</p>
+                  <button onClick={() => setActivePage('Impact Analytics')}>
+                    Open Analytics
+                  </button>
+                </div>
+
+                <div className="card">
+                  <h3>Email Alerts</h3>
+                  <p>Manage AWS SNS public alert preferences and consent.</p>
+                  <button onClick={() => setActivePage('Notification Settings')}>
+                    Manage Alerts
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
-          {/* Shelter Dashboard */}
           {activePage === 'Shelter' && canShelter && <Shelter />}
 
-          {/* Collection Dashboard */}
           {activePage === 'Collection' && canCollection && <Collection />}
 
-          {/* Volunteer Dashboard */}
           {activePage === 'Volunteer' && canVolunteer && <Volunteer />}
+
+          {activePage === 'Activity History' && <ActivityHistory />}
+
+          {activePage === 'Impact Analytics' && <ImpactAnalytics />}
+
+          {activePage === 'Notification Settings' && (
+            <ExternalNotificationPreferences />
+          )}
         </section>
       </main>
     </div>

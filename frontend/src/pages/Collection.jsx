@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useAuth } from '../components/auth/useAuth'
+import { formatLocationLabel } from '../components/location/formatLocation'
 import LocationFields from '../components/location/LocationFields'
 import {
   buildLocationPayload,
   createEmptyLocationForm,
 } from '../components/location/locationFormUtils'
 import EditStockDialog from '../components/stock/EditStockDialog'
-import { createStock, getStock, updateStock } from '../services/api'
+import {
+  createStock,
+  getShortageInsights,
+  getStock,
+  updateStock,
+} from '../services/api'
 
 const COLLECTION_STORAGE_KEY = 'blanketRun_collectionPoint'
 const POLL_INTERVAL_MS = 5000
@@ -20,8 +27,12 @@ function readStoredCollectionPoint() {
 }
 
 function Collection() {
+  const { isRequired, user } = useAuth()
   const [stocks, setStocks] = useState([])
-  const [collectionPoint, setCollectionPoint] = useState(readStoredCollectionPoint)
+  const [shortageInsights, setShortageInsights] = useState(null)
+  const [collectionPoint, setCollectionPoint] = useState(
+    () => (isRequired && user?.displayName) || readStoredCollectionPoint()
+  )
   const [filterByMine, setFilterByMine] = useState(false)
 
   const [item, setItem] = useState('BLANKETS')
@@ -67,6 +78,12 @@ function Collection() {
         const data = await getStock()
         if (!isMountedRef.current) return true
         setStocks(Array.isArray(data?.stock) ? data.stock : [])
+        try {
+          const insights = await getShortageInsights()
+          if (isMountedRef.current) setShortageInsights(insights || null)
+        } catch {
+          if (isMountedRef.current) setShortageInsights(null)
+        }
         return true
       } catch (err) {
         if (!isMountedRef.current) return true
@@ -120,6 +137,13 @@ function Collection() {
         (stock.collectionPoint || '').trim().toLowerCase() === normalizedPoint
     )
   }, [stocks, collectionPoint, filterByMine])
+
+  const stockAlertsById = useMemo(() => {
+    const alerts = Array.isArray(shortageInsights?.stockAlerts)
+      ? shortageInsights.stockAlerts
+      : []
+    return new Map(alerts.map((alert) => [alert.stockId, alert]))
+  }, [shortageInsights])
 
   const editingStock = stocks.find((stock) => stock.id === editingStockId) || null
 
@@ -342,34 +366,44 @@ function Collection() {
         ) : (
           visibleStocks.map((stock) => {
             const allocatedOrDelivered = stock.quantity - stock.availableQuantity
+            const alert = stockAlertsById.get(stock.id)
+            const levelLabel = alert
+              ? alert.status.replace(/_/g, ' ')
+              : shortageInsights
+                ? 'SUFFICIENT'
+                : stock.availableQuantity > 0
+                  ? 'AVAILABLE'
+                  : 'OUT OF STOCK'
+            const locationText = formatLocationLabel(stock.location)
 
             return (
               <div className="need-card" key={stock.id}>
                 <div className="need-heading">
                   <h3>{stock.item}</h3>
 
-                  <span>
-                    {stock.availableQuantity > 0 ? 'AVAILABLE' : 'OUT OF STOCK'}
-                  </span>
+                  <span>{levelLabel}</span>
                 </div>
 
                 <p>Collection Point: {stock.collectionPoint}</p>
+                {locationText && <p>Location: {locationText}</p>}
                 <p>Total Stock: {stock.quantity}</p>
                 <p>Available Stock: {stock.availableQuantity}</p>
                 <p>Allocated / Delivered: {allocatedOrDelivered}</p>
 
-                <button
-                  type="button"
-                  className="refresh-button"
-                  style={{ marginTop: '8px' }}
-                  onClick={() => {
-                    setMessage('')
-                    setEditingStockId(stock.id)
-                  }}
-                  disabled={savingId === stock.id}
-                >
-                  {savingId === stock.id ? 'Saving...' : 'Adjust Inventory'}
-                </button>
+                {stock.canManage !== false && (
+                  <button
+                    type="button"
+                    className="refresh-button"
+                    style={{ marginTop: '8px' }}
+                    onClick={() => {
+                      setMessage('')
+                      setEditingStockId(stock.id)
+                    }}
+                    disabled={savingId === stock.id}
+                  >
+                    {savingId === stock.id ? 'Saving...' : 'Adjust Inventory'}
+                  </button>
+                )}
               </div>
             )
           })

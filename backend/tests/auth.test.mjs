@@ -428,9 +428,19 @@ describe("Phase 15 — Privacy Redaction, Scoped Activity, and Notification Isol
     const volNeed = JSON.parse(needsRes.body).needs[0];
     assert.deepEqual(volNeed.location, { city: "Jaipur" });
     assert.equal(volNeed.ownerUserId, undefined);
+    assert.equal(volNeed.canEdit, false);
+    assert.equal(volNeed.canClose, false);
 
     const ownerNeedsRes = await handler(makeAuthedEvent("GET", "/needs", { claims: shelterOwner }));
-    assert.equal(JSON.parse(ownerNeedsRes.body).needs[0].location.address, "12 Secret St");
+    const ownerNeed = JSON.parse(ownerNeedsRes.body).needs[0];
+    assert.equal(ownerNeed.location.address, "12 Secret St");
+    assert.equal(ownerNeed.canEdit, true);
+    assert.equal(ownerNeed.canClose, true);
+
+    const stockRes = await handler(makeAuthedEvent("GET", "/stock", { claims: volunteer }));
+    const volStock = JSON.parse(stockRes.body).stock[0];
+    assert.equal(volStock.ownerUserId, undefined);
+    assert.equal(volStock.canManage, false);
 
     const delivRes1 = await handler(
       makeAuthedEvent("GET", "/recommendations/deliveries", {

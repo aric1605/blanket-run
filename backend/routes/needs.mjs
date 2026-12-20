@@ -172,7 +172,13 @@ export async function listNeeds({ auth } = {}) {
     const withStatus = withDerivedStatus(item);
     if (!viewer) return withStatus;
     const redacted = applyLocationPrivacy(withStatus, viewer, linkedNeedIds);
-    return isAdmin(viewer) ? redacted : stripPrivateOwnershipFields(redacted);
+    const canManage = canMutateOwnedRecord(viewer, item.ownerUserId);
+    const safeItem = isAdmin(viewer) ? redacted : stripPrivateOwnershipFields(redacted);
+    return {
+      ...safeItem,
+      canEdit: canManage && item.isClosed !== true,
+      canClose: canManage && item.isClosed !== true,
+    };
   });
 
   return ok({ needs: formatted });

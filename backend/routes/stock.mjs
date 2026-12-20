@@ -133,7 +133,11 @@ export async function listStock({ auth } = {}) {
   const formatted = sortStock(items).map((item) => {
     if (!viewer) return item;
     const redacted = applyLocationPrivacy(item, viewer, linkedStockIds);
-    return isAdmin(viewer) ? redacted : stripPrivateOwnershipFields(redacted);
+    const safeItem = isAdmin(viewer) ? redacted : stripPrivateOwnershipFields(redacted);
+    return {
+      ...safeItem,
+      canManage: canMutateOwnedRecord(viewer, item.ownerUserId),
+    };
   });
 
   return ok({ stock: formatted });
