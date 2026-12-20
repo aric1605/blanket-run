@@ -254,7 +254,7 @@ Latest verified local baseline (see [docs/TESTING.md](docs/TESTING.md)):
 - **ESLint:** `0` errors, `0` warnings.
 - **Build:** clean Vite production build.
 
-**Live AWS status:** Aric has manually confirmed Cognito Managed Login, self-registration, automatic `VOLUNTEER` assignment, `/health`, `401` rejection, CORS, in-app notifications, and SNS email delivery. Final live end-to-end dashboard checks by Aditya are currently in progress.
+**Live AWS status:** Manual live end-to-end verification has been completed successfully by both **Aric** and **Aditya** across the deployed application, covering authentication (Cognito Managed Login, self-registration, automatic `VOLUNTEER` assignment), shelter management, inventory management, volunteer workflows, deterministic recommendations, impact analytics, in-app notifications, and SNS email notifications. See [docs/TESTING.md](docs/TESTING.md) for the breakdown between automated mocked suites and live verification.
 
 ---
 
@@ -267,7 +267,7 @@ Latest verified local baseline (see [docs/TESTING.md](docs/TESTING.md)):
 | [docs/DATABASE.md](docs/DATABASE.md) | All 6 DynamoDB tables, keys, invariants, and worked claim example. |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | AWS provisioning, Lambda packaging, env vars, smoke tests, and safe rollback. |
 | [docs/SECURITY.md](docs/SECURITY.md) | Cognito PKCE, fail-closed RBAC, ownership guards, privacy redaction, and SNS consent. |
-| [docs/TESTING.md](docs/TESTING.md) | Automated mocked tests, confirmed live checks, and pending E2E checks. |
+| [docs/TESTING.md](docs/TESTING.md) | Automated mocked tests and completed live verification by Aric and Aditya. |
 | [docs/HACKATHON_SUBMISSION.md](docs/HACKATHON_SUBMISSION.md) | Problem, solution, technical challenges, and hackathon write-up. |
 | [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) | Under-3-minute demo script centered on one full delivery. |
 | [docs/reports/PHASE_18_19_REPORT.md](docs/reports/PHASE_18_19_REPORT.md) | Final branch integration and pre-deployment verification report. |
@@ -287,8 +287,8 @@ Read the full details in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Known Limitations
 
-- **Ad blockers and `/analytics/impact`:** Some browser ad-blocking extensions block requests containing `/analytics` in the URL path, causing the Impact Analytics view to show a request error even when the API is healthy. Disabling the blocker for the app domain resolves this until the route is renamed in a future update.
-- **Final live E2E checks pending:** Automated tests and core live auth/notification/SNS flows are verified, while Aditya's full live dashboard end-to-end pass is still in progress.
+- **Ad blockers and `/analytics/impact`:** Some browser ad-blocking extensions block requests containing `/analytics` in the URL path, causing the Impact Analytics view to show a request error even when the API is healthy. Disabling the blocker for the Blanket Run domain resolves the observed issue.
+- **Personal claim emails intentionally deferred:** To prevent exposing private claim details through a shared SNS topic, personal claim notifications remain available **in-app only**; SNS email delivery is limited to opt-in public alerts (`URGENT_NEED`, `STOCK_SHORTAGE`).
 - **No road-network routing:** Delivery proximity uses straight-line (Haversine) distance only when coordinates are present on equivalent scopes; it does not reflect traffic or road travel time.
 - **Single-region & public MVP scope:** Deployed to `ap-south-1` with a global activity/broadcast model suited for hackathon demonstration rather than multi-tenant production isolation.
 - **Non-atomic cross-table analytics & best-effort SNS:** Impact analytics scans multiple tables without a point-in-time snapshot; SNS email publishing is non-blocking after commits (no DLQ/retry queue configured).

@@ -60,11 +60,14 @@ Blanket Run replaces fragmented coordination with a single role-aware web platfo
 - Keeping feature flags (`AUTH_MODE`, `NOTIFICATIONS_ENABLED`, `SNS_ENABLED`) explicit makes incremental cloud cutover safe and predictable.
 - Clear accounting terminology (`Need Fulfillment Rate`, `Stock Utilisation (Reserved + Delivered)`, no invented people-helped numbers) builds real trust with relief coordinators.
 
+## Verification Status
+- **Automated (mocked, local):** `129/129` backend tests and `11/11` frontend tests passed, `0` ESLint errors/warnings, and a clean Vite production build.
+- **Live AWS verification (Aric & Aditya):** Both developers have completed manual live end-to-end testing on the deployed application, confirming authentication, shelter management, inventory management, volunteer workflows, recommendations, impact analytics, in-app notifications, and SNS email notifications. See [TESTING.md](TESTING.md) for details.
+
 ## Current Limitations
-- Final live end-to-end verification across all workflows is still being completed by Aditya.
-- Browser ad blockers may block `/analytics/impact` due to the `/analytics` URL path segment.
+- Browser ad blockers may block `/analytics/impact` due to the `/analytics` URL path segment; disabling the blocker for Blanket Run resolves the observed issue.
 - List/analytics/recommendation endpoints use DynamoDB scans suited for hackathon scale rather than GSIs/rollups.
-- Personal claim emails are deferred from the shared SNS topic for privacy (delivered in-app only).
+- Personal claim emails are intentionally deferred from the shared SNS topic for privacy; claim notifications remain available in-app.
 - Hackathon prototype — not formally security-audited or load-tested.
 
 ## Future Scope

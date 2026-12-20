@@ -1,6 +1,6 @@
 # Blanket Run Testing & Verification Status
 
-This document clearly separates **automated mocked verification**, **live AWS checks confirmed by Aric**, and **final end-to-end tests still in progress by Aditya**.
+This document clearly separates **automated mocked verification** from **manual live verification completed by Aric and Aditya** on the deployed AWS application.
 
 ---
 
@@ -53,23 +53,27 @@ The following checks have been manually confirmed against the deployed AWS envir
 
 ---
 
-## 3. Live End-to-End Verification — In Progress (Aditya)
+## 3. Manual Live End-to-End Verification — Completed (Aric & Aditya)
 
-Aditya is currently completing final live end-to-end testing across the integrated application. **These checks are NOT yet marked passed:**
+Both **Aric** and **Aditya** have completed manual live end-to-end testing on the deployed application (`https://blanket-run-z33xul.amplify.app`, region `ap-south-1`). The live system is confirmed working across:
 
-- [ ] Full Shelter workflow (create need with location, edit, close, verify closed-need UI state).
-- [ ] Full Collection Point workflow (add stock with location, adjust inventory preserving allocations, low-stock badges).
-- [ ] Full Volunteer workflow (search/filter/sort, apply `MatchRecommendations` & `DeliveryRecommendations`, claim, pickup, delivery, cancel a separate claim, verify timeline).
-- [ ] Cross-role / cross-user negative checks (`403` on unauthorized edits/claims/notifications).
-- [ ] Activity history scoping and `eventType` filter + pagination on live data.
-- [ ] Impact analytics live dashboard verification across roles and date/item filters.
+- [x] Authentication (Cognito Managed Login, sign-up, and role assignment).
+- [x] Shelter management workflows.
+- [x] Collection-point inventory management workflows.
+- [x] Volunteer workflows (discovery, claiming, pickup, delivery, cancellation).
+- [x] Deterministic matching and delivery recommendations.
+- [x] Impact analytics dashboard.
+- [x] In-app notifications.
+- [x] SNS email notifications.
+
+*(Note: This records the overall live end-to-end confirmation reported by both developers for the frozen hackathon release; no fabricated per-case timings, user counts, or impact statistics are listed.)*
 
 ---
 
-## 4. Known Browser Compatibility Issue
+## 4. Known Limitations & Compatibility Notes
 
-- **Ad blockers / privacy extensions may block `/analytics/impact`:** Some browser ad-blocking filter lists block URLs containing the path segment `/analytics`. In those browsers, the Impact Analytics dashboard displays a network/request error even though the backend endpoint is healthy.
-- *Status:* Documented here for awareness; **no endpoint rename or code change was made during Phase 21**. Workarounds include disabling the blocker for the app domain during demos or renaming the route in a future maintenance pass.
+- **Ad blockers / privacy extensions may block `/analytics/impact`:** Some browser ad-blocking filter lists block URLs containing the path segment `/analytics`. In those browsers, the Impact Analytics dashboard may display a network/request error even though the backend endpoint is healthy. **Disabling the ad blocker for the Blanket Run domain resolves the observed issue.** No endpoint rename or code change was made during final release preparation.
+- **Personal claim emails intentionally deferred:** Personal claim updates are delivered **in-app only** to avoid exposing private claim details through a shared SNS topic. SNS email alerts cover opt-in public categories (`URGENT_NEED`, `STOCK_SHORTAGE`).
 
 ---
 
