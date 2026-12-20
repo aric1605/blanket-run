@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" font-family="Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#15803d"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1120" height="620" fill="#f8fafc" rx="12"/>
+  <rect x="20" y="20" width="1080" height="580" fill="none" stroke="#e2e8f0" stroke-width="1.5" rx="10"/>
+
+  <!-- Header -->
+  <text x="48" y="60" font-size="24" font-weight="700" fill="#0f172a">Blanket Run — AWS Serverless Architecture</text>
+  <text x="48" y="84" font-size="13" fill="#475569">Region: ap-south-1 (Mumbai)  •  React + Vite Frontend  •  Node.js 22.x Lambda  •  Amazon DynamoDB  •  Cognito + SNS</text>
+
+  <!-- AWS Cloud Boundary -->
+  <rect x="285" y="108" width="790" height="468" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6,4" rx="10"/>
+  <text x="304" y="132" font-size="12" font-weight="700" fill="#334155">AWS Cloud (ap-south-1)</text>
+
+  <!-- Users & Browser -->
+  <rect x="44" y="170" width="196" height="190" fill="#ffffff" stroke="#1e293b" stroke-width="1.5" rx="10"/>
+  <rect x="44" y="170" width="196" height="36" fill="#172554" rx="9"/>
+  <rect x="44" y="196" width="196" height="10" fill="#172554"/>
+  <text x="142" y="193" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">Users &amp; Browser</text>
+  <text x="142" y="232" font-size="12" font-weight="600" fill="#0f172a" text-anchor="middle">React + Vite SPA</text>
+  <text x="142" y="254" font-size="11" fill="#475569" text-anchor="middle">• Shelters (SHELTER)</text>
+  <text x="142" y="274" font-size="11" fill="#475569" text-anchor="middle">• Collection Points (COLLECTION)</text>
+  <text x="142" y="294" font-size="11" fill="#475569" text-anchor="middle">• Volunteers (VOLUNTEER)</text>
+  <text x="142" y="314" font-size="11" fill="#475569" text-anchor="middle">• Administrators (ADMIN)</text>
+  <text x="142" y="340" font-size="10" fill="#64748b" text-anchor="middle">PKCE S256  •  Bearer Access JWT</text>
+
+  <!-- Email Subscriber Box -->
+  <rect x="44" y="454" width="196" height="90" fill="#ffffff" stroke="#b45309" stroke-width="1.5" rx="10"/>
+  <text x="142" y="484" font-size="12" font-weight="700" fill="#92400e" text-anchor="middle">Verified Email Subscribers</text>
+  <text x="142" y="506" font-size="11" fill="#475569" text-anchor="middle">Opt-in SNS confirmation link</text>
+  <text x="142" y="524" font-size="10" fill="#64748b" text-anchor="middle">URGENT_NEED • STOCK_SHORTAGE</text>
+
+  <!-- AWS Amplify Hosting -->
+  <rect x="316" y="154" width="190" height="74" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5" rx="8"/>
+  <text x="411" y="182" font-size="13" font-weight="700" fill="#1e3a8a" text-anchor="middle">AWS Amplify Hosting</text>
+  <text x="411" y="201" font-size="11" fill="#334155" text-anchor="middle">Static SPA Build (dist/)</text>
+  <text x="411" y="217" font-size="10" fill="#64748b" text-anchor="middle">Branch: mvp-integration</text>
+
+  <!-- Amazon Cognito -->
+  <rect x="316" y="254" width="190" height="106" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5" rx="8"/>
+  <text x="411" y="280" font-size="13" font-weight="700" fill="#312e81" text-anchor="middle">Amazon Cognito</text>
+  <text x="411" y="299" font-size="11" fill="#334155" text-anchor="middle">User Pool &amp; Managed Login</text>
+  <text x="411" y="317" font-size="10" fill="#475569" text-anchor="middle">OAuth Auth Code + PKCE S256</text>
+  <text x="411" y="333" font-size="10" fill="#475569" text-anchor="middle">UserInfo Email Verification</text>
+  <text x="411" y="349" font-size="10" fill="#64748b" text-anchor="middle">Public SPA Client (no secret)</text>
+
+  <!-- Post-Confirmation Lambda -->
+  <rect x="316" y="384" width="190" height="62" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" rx="8"/>
+  <text x="411" y="409" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">BlanketRun-PostConfirmation</text>
+  <text x="411" y="427" font-size="10" fill="#475569" text-anchor="middle">Lambda Trigger: VOLUNTEER only</text>
+
+  <!-- API Gateway HTTP API -->
+  <rect x="556" y="168" width="190" height="118" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5" rx="8"/>
+  <text x="651" y="196" font-size="13" font-weight="700" fill="#14532d" text-anchor="middle">API Gateway HTTP API</text>
+  <text x="651" y="216" font-size="11" fill="#334155" text-anchor="middle">Payload Format 2.0 + CORS</text>
+  <text x="651" y="236" font-size="10" fill="#475569" text-anchor="middle">JWT Authorizer on ANY /{proxy+}</text>
+  <text x="651" y="253" font-size="10" fill="#15803d" text-anchor="middle">Public: GET /health &amp; OPTIONS</text>
+  <text x="651" y="270" font-size="10" fill="#64748b" text-anchor="middle">Allow: Content-Type, Authorization</text>
+
+  <!-- Main Lambda API -->
+  <rect x="556" y="318" width="190" height="128" fill="#fff7ed" stroke="#c2410c" stroke-width="1.5" rx="8"/>
+  <text x="651" y="344" font-size="13" font-weight="700" fill="#7c2d12" text-anchor="middle">BlanketRun-API (Lambda)</text>
+  <text x="651" y="363" font-size="11" fill="#334155" text-anchor="middle">Node.js 22.x  •  21 REST Routes</text>
+  <text x="651" y="382" font-size="10" fill="#475569" text-anchor="middle">Fail-closed Auth, RBAC &amp; Privacy</text>
+  <text x="651" y="398" font-size="10" fill="#475569" text-anchor="middle">DynamoDB TransactWriteCommand</text>
+  <text x="651" y="414" font-size="10" fill="#475569" text-anchor="middle">Matching &amp; Delivery Priority Engine</text>
+  <text x="651" y="430" font-size="10" fill="#475569" text-anchor="middle">Shortage Insights &amp; Impact Analytics</text>
+
+  <!-- Amazon SNS -->
+  <rect x="556" y="472" width="190" height="78" fill="#fef3c7" stroke="#d97706" stroke-width="1.5" rx="8"/>
+  <text x="651" y="498" font-size="13" font-weight="700" fill="#92400e" text-anchor="middle">Amazon SNS</text>
+  <text x="651" y="517" font-size="11" fill="#334155" text-anchor="middle">BlanketRun-Alerts (Standard)</text>
+  <text x="651" y="534" font-size="10" fill="#475569" text-anchor="middle">FilterPolicy • Public alerts only</text>
+
+  <!-- DynamoDB Group -->
+  <rect x="796" y="154" width="254" height="396" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5" rx="8"/>
+  <text x="923" y="180" font-size="13" font-weight="700" fill="#1e3a8a" text-anchor="middle">Amazon DynamoDB (On-Demand)</text>
+
+  <rect x="814" y="198" width="218" height="46" fill="#ffffff" stroke="#93c5fd" rx="6"/>
+  <text x="923" y="218" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">BlanketRun-Needs</text>
+  <text x="923" y="234" font-size="10" fill="#475569" text-anchor="middle">PK: id (S) • optional location &amp; owner</text>
+
+  <rect x="814" y="254" width="218" height="46" fill="#ffffff" stroke="#93c5fd" rx="6"/>
+  <text x="923" y="274" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">BlanketRun-Stock</text>
+  <text x="923" y="290" font-size="10" fill="#475569" text-anchor="middle">PK: id (S) • optional location &amp; owner</text>
+
+  <rect x="814" y="310" width="218" height="46" fill="#ffffff" stroke="#93c5fd" rx="6"/>
+  <text x="923" y="330" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">BlanketRun-Claims</text>
+  <text x="923" y="346" font-size="10" fill="#475569" text-anchor="middle">PK: id (S) • lifecycle timestamps</text>
+
+  <rect x="814" y="366" width="218" height="46" fill="#ffffff" stroke="#93c5fd" rx="6"/>
+  <text x="923" y="386" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">BlanketRun-Activity</text>
+  <text x="923" y="402" font-size="10" fill="#475569" text-anchor="middle">PK: scope (S) • SK: sortKey (S)</text>
+
+  <rect x="814" y="422" width="218" height="46" fill="#ffffff" stroke="#93c5fd" rx="6"/>
+  <text x="923" y="442" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">BlanketRun-Notifications</text>
+  <text x="923" y="458" font-size="10" fill="#475569" text-anchor="middle">PK: recipientKey (S) • SK: sortKey (S)</text>
+
+  <rect x="814" y="478" width="218" height="46" fill="#ffffff" stroke="#93c5fd" rx="6"/>
+  <text x="923" y="498" font-size="11" font-weight="700" fill="#0f172a" text-anchor="middle">BlanketRun-NotificationPreferences</text>
+  <text x="923" y="514" font-size="10" fill="#475569" text-anchor="middle">PK: userId (S) • consent &amp; categories</text>
+
+  <!-- Connections -->
+  <!-- Browser -> Amplify -->
+  <line x1="240" y1="196" x2="314" y2="196" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <text x="277" y="189" font-size="9" fill="#1e3a8a" text-anchor="middle">HTTPS</text>
+
+  <!-- Browser -> Cognito -->
+  <line x1="240" y1="298" x2="314" y2="298" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <text x="277" y="291" font-size="9" fill="#334155" text-anchor="middle">PKCE</text>
+
+  <!-- Browser -> API Gateway (top arc) -->
+  <path d="M 190 170 L 190 144 L 651 144 L 651 166" fill="none" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+  <text x="420" y="138" font-size="10" fill="#14532d" text-anchor="middle">REST API Requests (Authorization: Bearer &lt;access_jwt&gt;)</text>
+
+  <!-- Cognito -> PostConfirmation -->
+  <line x1="411" y1="360" x2="411" y2="382" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- API Gateway -> Cognito (JWT verify) -->
+  <line x1="556" y1="252" x2="508" y2="285" stroke="#475569" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+  <text x="530" y="256" font-size="9" fill="#475569" text-anchor="middle">JWKS</text>
+
+  <!-- API Gateway -> Lambda -->
+  <line x1="651" y1="286" x2="651" y2="316" stroke="#15803d" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+
+  <!-- Lambda -> Cognito UserInfo -->
+  <path d="M 556 368 L 526 368 L 526 322 L 508 322" fill="none" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+  <text x="526" y="379" font-size="8.5" fill="#475569" text-anchor="middle">UserInfo</text>
+
+  <!-- Lambda -> DynamoDB -->
+  <line x1="746" y1="376" x2="794" y2="376" stroke="#1d4ed8" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <text x="770" y="368" font-size="9" fill="#1e3a8a" text-anchor="middle">SDK v3</text>
+
+  <!-- Lambda -> SNS -->
+  <line x1="651" y1="446" x2="651" y2="470" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  <text x="688" y="463" font-size="9" fill="#92400e" text-anchor="middle">Post-commit</text>
+
+  <!-- SNS -> Email Subscribers -->
+  <path d="M 556 512 L 242 512" fill="none" stroke="#b45309" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  <text x="400" y="505" font-size="10" fill="#92400e" text-anchor="middle">Email alerts (public non-sensitive categories only)</text>
+</svg>
