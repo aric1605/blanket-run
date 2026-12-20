@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import LocationFields from '../components/location/LocationFields'
+import {
+  buildLocationPayload,
+  createEmptyLocationForm,
+} from '../components/location/locationFormUtils'
+import NeedCloseAction from '../components/needs/NeedCloseAction'
+import NeedEditDialog from '../components/needs/NeedEditDialog'
 import { createNeed, getNeeds, updateNeed } from '../services/api'
 
 const SHELTER_STORAGE_KEY = 'blanketRun_shelterName'
@@ -20,6 +27,9 @@ function getStatus(need) {
   if (need.deliveredQuantity === need.quantity) {
     return 'FULFILLED'
   }
+  if (need.isClosed === true) {
+    return 'CLOSED'
+  }
   if (need.allocatedQuantity === need.quantity) {
     return 'FULLY RESERVED'
   }
@@ -34,6 +44,13 @@ function getPercent(part, total) {
   return Math.min(100, Math.max(0, Math.round((part / total) * 100)))
 }
 
+function formatTimestamp(isoString) {
+  if (!isoString) return ''
+  const parsed = Date.parse(isoString)
+  if (Number.isNaN(parsed)) return ''
+  return new Date(parsed).toLocaleString()
+}
+
 function Shelter() {
   const [needs, setNeeds] = useState([])
   const [shelterName, setShelterName] = useState(readStoredShelterName)
@@ -42,16 +59,16 @@ function Shelter() {
   const [item, setItem] = useState('BLANKETS')
   const [quantity, setQuantity] = useState('')
   const [urgency, setUrgency] = useState('MEDIUM')
+  const [locationForm, setLocationForm] = useState(createEmptyLocationForm)
 
-  // Edit requirement states
-  const [editingId, setEditingId] = useState(null)
-  const [editQuantity, setEditQuantity] = useState('')
-  const [editUrgency, setEditUrgency] = useState('MEDIUM')
+  // Edit dialog & close action states
+  const [editingNeedId, setEditingNeedId] = useState(null)
+  const [savingId, setSavingId] = useState(null)
+  const [closingIds, setClosingIds] = useState({})
 
   // API states
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [savingId, setSavingId] = useState(null)
   const [message, setMessage] = useState('')
   const [messageType, setMessageType] = useState('success')
 
@@ -72,27 +89,34 @@ function Shelter() {
     }
   }
 
-  const loadNeeds = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return
-    isFetchingRef.current = true
-    if (!silent) {
-      setIsLoading(true)
-    }
-
-    try {
-      const data = await getNeeds()
-      if (!isMountedRef.current) return
-      setNeeds(Array.isArray(data?.needs) ? data.needs : [])
-    } catch (err) {
-      if (!isMountedRef.current) return
-      showMessage(err.message || 'Failed to load shelter needs.', 'error')
-    } finally {
-      isFetchingRef.current = false
-      if (isMountedRef.current) {
-        setIsLoading(false)
+  const loadNeeds = useCallback(
+    async ({ silent = false, suppressError = false } = {}) => {
+      if (isFetchingRef.current) return true
+      isFetchingRef.current = true
+      if (!silent) {
+        setIsLoading(true)
       }
-    }
-  }, [])
+
+      try {
+        const data = await getNeeds()
+        if (!isMountedRef.current) return true
+        setNeeds(Array.isArray(data?.needs) ? data.needs : [])
+        return true
+      } catch (err) {
+        if (!isMountedRef.current) return true
+        if (!suppressError) {
+          showMessage(err.message || 'Failed to load shelter needs.', 'error')
+        }
+        return false
+      } finally {
+        isFetchingRef.current = false
+        if (isMountedRef.current) {
+          setIsLoading(false)
+        }
+      }
+    },
+    []
+  )
 
   useEffect(() => {
     isMountedRef.current = true
@@ -130,6 +154,8 @@ function Shelter() {
     )
   }, [needs, shelterName, showAllShelters])
 
+  const editingNeed = needs.find((need) => need.id === editingNeedId) || null
+
   // Add a new requirement
   async function addNeed(e) {
     e.preventDefault()
@@ -152,97 +178,107 @@ function Shelter() {
       return
     }
 
+    const locationResult = buildLocationPayload(locationForm)
+    if (!locationResult.ok) {
+      showMessage(locationResult.error, 'error')
+      return
+    }
+
     setIsSubmitting(true)
+    let created
     try {
-      const created = await createNeed({
+      created = await createNeed({
         shelterName: trimmedShelter,
         item,
         quantity: parsedQuantity,
         urgency,
+        ...(locationResult.value ? { location: locationResult.value } : {}),
       })
-      setQuantity('')
-      showMessage(
-        `Created requirement for ${created.quantity} ${created.item} (${created.shelterName}).`
-      )
-      await loadNeeds({ silent: true })
     } catch (err) {
-      showMessage(err.message || 'Failed to create requirement.', 'error')
-    } finally {
       setIsSubmitting(false)
+      showMessage(err.message || 'Failed to create requirement.', 'error')
+      return
     }
+
+    setIsSubmitting(false)
+    setQuantity('')
+    setLocationForm(createEmptyLocationForm())
+    const refreshed = await loadNeeds({ silent: true, suppressError: true })
+    showMessage(
+      refreshed
+        ? `Created requirement for ${created.quantity} ${created.item} (${created.shelterName}).`
+        : `Created requirement for ${created.quantity} ${created.item} (${created.shelterName}), but refreshing the list failed. Please click Refresh.`
+    )
   }
 
-  // Start editing
-  function startEditing(need) {
-    setEditingId(need.id)
-    setEditQuantity(String(need.quantity))
-    setEditUrgency(need.urgency)
-    setMessage('')
-  }
-
-  // Save edited requirement
-  async function saveEdit(id) {
-    const newQuantity = Number(editQuantity)
-
-    if (
-      !editQuantity ||
-      !Number.isInteger(newQuantity) ||
-      newQuantity <= 0 ||
-      newQuantity > MAX_QUANTITY
-    ) {
-      showMessage(`Please enter a valid whole number between 1 and ${MAX_QUANTITY}.`, 'error')
-      return
-    }
-
-    const needToEdit = needs.find((need) => need.id === id)
-    if (!needToEdit) {
-      showMessage('This requirement is no longer available. Refreshing list.', 'error')
-      setEditingId(null)
-      await loadNeeds({ silent: true })
-      return
-    }
-
-    if (newQuantity < needToEdit.allocatedQuantity) {
-      showMessage(
-        `Quantity cannot be less than the already reserved quantity (${needToEdit.allocatedQuantity}).`,
-        'error'
-      )
-      return
-    }
-
+  // Save edited requirement from dialog
+  async function handleSaveEdit(id, updates) {
     setSavingId(id)
     try {
-      await updateNeed(id, {
-        quantity: newQuantity,
-        urgency: editUrgency,
-      })
-      setEditingId(null)
-      setEditQuantity('')
-      showMessage('Requirement updated successfully.')
-      await loadNeeds({ silent: true })
+      await updateNeed(id, updates)
     } catch (err) {
-      if (err.status === 409) {
+      setSavingId(null)
+      if (err.status === 409 || err.status === 404) {
+        const refreshed = await loadNeeds({ silent: true, suppressError: true })
+        setEditingNeedId(null)
         showMessage(
-          `${err.message} Refreshing latest requirement data.`,
+          refreshed
+            ? `${err.message} Latest requirement data has been refreshed.`
+            : `${err.message} (Automatic refresh failed; please click Refresh.)`,
           'error'
         )
-        await loadNeeds({ silent: true })
-      } else if (err.status === 404) {
-        showMessage(err.message || 'Requirement was not found.', 'error')
-        setEditingId(null)
-        await loadNeeds({ silent: true })
       } else {
         showMessage(err.message || 'Failed to update requirement.', 'error')
       }
-    } finally {
-      setSavingId(null)
+      return
     }
+
+    setSavingId(null)
+    setEditingNeedId(null)
+    const refreshed = await loadNeeds({ silent: true, suppressError: true })
+    showMessage(
+      refreshed
+        ? 'Requirement updated successfully.'
+        : 'Requirement updated, but refreshing the list failed. Please click Refresh.'
+    )
   }
 
-  // Cancel editing
-  function cancelEdit() {
-    setEditingId(null)
-    setEditQuantity('')
+  function handleClosingChange(needId, isPending) {
+    setClosingIds((current) => {
+      if (isPending) {
+        return { ...current, [needId]: true }
+      }
+      if (!current[needId]) return current
+      const next = { ...current }
+      delete next[needId]
+      return next
+    })
+  }
+
+  async function handleNeedClosed(updatedNeed) {
+    const refreshed = await loadNeeds({ silent: true, suppressError: true })
+    const summary = `Closed requirement for ${updatedNeed.item} (${updatedNeed.shelterName}). No new claims will be accepted.`
+    showMessage(
+      refreshed
+        ? summary
+        : `${summary} (Refreshing the list failed; please click Refresh.)`
+    )
+  }
+
+  async function handleNeedCloseError(err) {
+    const refreshed = await loadNeeds({ silent: true, suppressError: true })
+    const base =
+      err.status === 409
+        ? refreshed
+          ? `${err.message} Latest requirement data has been refreshed.`
+          : err.message
+        : err.message || 'Failed to close requirement.'
+    showMessage(
+      refreshed
+        ? base
+        : `${base} (Automatic refresh failed; please click Refresh.)`,
+      'error'
+    )
   }
 
   // Dashboard statistics
@@ -250,7 +286,7 @@ function Shelter() {
   const totalReserved = visibleNeeds.reduce((sum, need) => sum + need.allocatedQuantity, 0)
   const totalDelivered = visibleNeeds.reduce((sum, need) => sum + need.deliveredQuantity, 0)
   const activeNeeds = visibleNeeds.filter(
-    (need) => need.deliveredQuantity < need.quantity
+    (need) => need.isClosed !== true && need.deliveredQuantity < need.quantity
   ).length
 
   return (
@@ -363,6 +399,13 @@ function Shelter() {
             {isSubmitting ? 'Adding...' : 'Add Requirement'}
           </button>
         </form>
+
+        <LocationFields
+          idPrefix="shelter-create-loc"
+          value={locationForm}
+          onChange={setLocationForm}
+          disabled={isSubmitting}
+        />
       </div>
 
       {/* Requirements list */}
@@ -398,115 +441,118 @@ function Shelter() {
               need.remainingQuantity ?? need.quantity - need.allocatedQuantity
             const reservedPercent = getPercent(need.allocatedQuantity, need.quantity)
             const deliveredPercent = getPercent(need.deliveredQuantity, need.quantity)
+            const isClosed = need.isClosed === true
+            const isFulfilled = need.deliveredQuantity === need.quantity
+            const statusText = getStatus(need)
+            const isClosingThisNeed = Boolean(closingIds[need.id])
+            const isSavingThisNeed = savingId === need.id
+            const isRowBusy = isSavingThisNeed || isClosingThisNeed
 
             return (
-              <div className="need-card" key={need.id}>
+              <div
+                className={`need-card${isClosed ? ' need-card-closed' : ''}`}
+                key={need.id}
+              >
                 <div className="need-heading">
                   <h3>
                     {need.item} — {need.shelterName}
                   </h3>
-                  <span>{getStatus(need)}</span>
+                  <span
+                    className={
+                      statusText === 'CLOSED' ? 'need-status-badge-closed' : undefined
+                    }
+                  >
+                    {statusText}
+                  </span>
                 </div>
 
-                {editingId === need.id ? (
-                  /* Edit requirement form */
-                  <div className="edit-need-form">
-                    <label>
-                      Quantity
+                <p>Requested: {need.quantity}</p>
+                <p>Reserved: {need.allocatedQuantity}</p>
+                <p>Delivered: {need.deliveredQuantity}</p>
+                <p>Urgency: {need.urgency}</p>
+                {isClosed && (
+                  <p className="muted-note">
+                    Closed{need.closedAt ? ` on ${formatTimestamp(need.closedAt)}` : ''} — no
+                    new claims accepted. Existing claims remain active until delivered or
+                    cancelled.
+                  </p>
+                )}
 
-                      <input
-                        type="number"
-                        min={Math.max(1, need.allocatedQuantity)}
-                        max={MAX_QUANTITY}
-                        step="1"
-                        value={editQuantity}
-                        onChange={(e) => setEditQuantity(e.target.value)}
-                      />
-                    </label>
-
-                    <label>
-                      Urgency
-
-                      <select
-                        value={editUrgency}
-                        onChange={(e) => setEditUrgency(e.target.value)}
-                      >
-                        <option value="HIGH">High</option>
-                        <option value="MEDIUM">Medium</option>
-                        <option value="LOW">Low</option>
-                      </select>
-                    </label>
-
-                    <div className="edit-need-actions">
-                      <button
-                        type="button"
-                        onClick={() => saveEdit(need.id)}
-                        disabled={savingId === need.id}
-                      >
-                        {savingId === need.id ? 'Saving...' : 'Save Changes'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={cancelEdit}
-                        disabled={savingId === need.id}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <p>Requested: {need.quantity}</p>
-                    <p>Reserved: {need.allocatedQuantity}</p>
-                    <p>Delivered: {need.deliveredQuantity}</p>
-                    <p>Urgency: {need.urgency}</p>
-
+                {!isClosed && !isFulfilled && (
+                  <div className="need-card-actions">
                     <button
                       type="button"
-                      onClick={() => startEditing(need)}
+                      className="need-edit-open-btn"
+                      onClick={() => {
+                        if (isRowBusy) return
+                        setMessage('')
+                        setEditingNeedId(need.id)
+                      }}
+                      disabled={isRowBusy}
                     >
                       Edit Requirement
                     </button>
 
-                    {/* Reserved progress */}
-                    <div className="progress-section">
-                      <div className="progress-label">
-                        <span>Reserved Progress</span>
-                        <span>{reservedPercent}%</span>
-                      </div>
-
-                      <div className="progress-track">
-                        <div
-                          className="progress-fill reserved-fill"
-                          style={{ width: `${reservedPercent}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Delivered progress */}
-                    <div className="progress-section">
-                      <div className="progress-label">
-                        <span>Delivered Progress</span>
-                        <span>{deliveredPercent}%</span>
-                      </div>
-
-                      <div className="progress-track">
-                        <div
-                          className="progress-fill delivered-fill"
-                          style={{ width: `${deliveredPercent}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    <p>Remaining to reserve: {remainingQuantity}</p>
-                  </>
+                    <NeedCloseAction
+                      need={need}
+                      disabled={isSavingThisNeed}
+                      onClosingChange={handleClosingChange}
+                      onClosed={handleNeedClosed}
+                      onError={handleNeedCloseError}
+                    />
+                  </div>
                 )}
+
+                {/* Reserved progress */}
+                <div className="progress-section">
+                  <div className="progress-label">
+                    <span>Reserved Progress</span>
+                    <span>{reservedPercent}%</span>
+                  </div>
+
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill reserved-fill"
+                      style={{ width: `${reservedPercent}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Delivered progress */}
+                <div className="progress-section">
+                  <div className="progress-label">
+                    <span>Delivered Progress</span>
+                    <span>{deliveredPercent}%</span>
+                  </div>
+
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill delivered-fill"
+                      style={{ width: `${deliveredPercent}%` }}
+                    />
+                  </div>
+                </div>
+
+                <p>
+                  {isClosed
+                    ? `Unallocated quantity: ${remainingQuantity}`
+                    : `Remaining to reserve: ${remainingQuantity}`}
+                </p>
               </div>
             )
           })
         )}
       </div>
+
+      {editingNeed && (
+        <NeedEditDialog
+          key={editingNeed.id}
+          need={editingNeed}
+          isSaving={savingId === editingNeed.id}
+          onSave={handleSaveEdit}
+          onCancel={() => setEditingNeedId(null)}
+        />
+      )}
     </div>
   )
 }

@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import LocationFields from '../components/location/LocationFields'
+import {
+  buildLocationPayload,
+  createEmptyLocationForm,
+} from '../components/location/locationFormUtils'
+import EditStockDialog from '../components/stock/EditStockDialog'
 import { createStock, getStock, updateStock } from '../services/api'
 
 const COLLECTION_STORAGE_KEY = 'blanketRun_collectionPoint'
@@ -20,15 +26,15 @@ function Collection() {
 
   const [item, setItem] = useState('BLANKETS')
   const [quantity, setQuantity] = useState('')
+  const [locationForm, setLocationForm] = useState(createEmptyLocationForm)
 
-  // Edit stock states
-  const [editingId, setEditingId] = useState(null)
-  const [editQuantity, setEditQuantity] = useState('')
+  // Edit dialog states
+  const [editingStockId, setEditingStockId] = useState(null)
+  const [savingId, setSavingId] = useState(null)
 
   // API states
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [savingId, setSavingId] = useState(null)
   const [message, setMessage] = useState('')
   const [messageType, setMessageType] = useState('success')
 
@@ -49,27 +55,34 @@ function Collection() {
     }
   }
 
-  const loadStock = useCallback(async ({ silent = false } = {}) => {
-    if (isFetchingRef.current) return
-    isFetchingRef.current = true
-    if (!silent) {
-      setIsLoading(true)
-    }
-
-    try {
-      const data = await getStock()
-      if (!isMountedRef.current) return
-      setStocks(Array.isArray(data?.stock) ? data.stock : [])
-    } catch (err) {
-      if (!isMountedRef.current) return
-      showMessage(err.message || 'Failed to load stock records.', 'error')
-    } finally {
-      isFetchingRef.current = false
-      if (isMountedRef.current) {
-        setIsLoading(false)
+  const loadStock = useCallback(
+    async ({ silent = false, suppressError = false } = {}) => {
+      if (isFetchingRef.current) return true
+      isFetchingRef.current = true
+      if (!silent) {
+        setIsLoading(true)
       }
-    }
-  }, [])
+
+      try {
+        const data = await getStock()
+        if (!isMountedRef.current) return true
+        setStocks(Array.isArray(data?.stock) ? data.stock : [])
+        return true
+      } catch (err) {
+        if (!isMountedRef.current) return true
+        if (!suppressError) {
+          showMessage(err.message || 'Failed to load stock records.', 'error')
+        }
+        return false
+      } finally {
+        isFetchingRef.current = false
+        if (isMountedRef.current) {
+          setIsLoading(false)
+        }
+      }
+    },
+    []
+  )
 
   useEffect(() => {
     isMountedRef.current = true
@@ -108,6 +121,8 @@ function Collection() {
     )
   }, [stocks, collectionPoint, filterByMine])
 
+  const editingStock = stocks.find((stock) => stock.id === editingStockId) || null
+
   // Add new stock
   async function addStock(e) {
     e.preventDefault()
@@ -130,105 +145,79 @@ function Collection() {
       return
     }
 
+    const locationResult = buildLocationPayload(locationForm)
+    if (!locationResult.ok) {
+      showMessage(locationResult.error, 'error')
+      return
+    }
+
     setIsSubmitting(true)
+    let created
     try {
-      const created = await createStock({
+      created = await createStock({
         collectionPoint: trimmedPoint,
         item,
         quantity: parsedQuantity,
+        ...(locationResult.value ? { location: locationResult.value } : {}),
       })
-      setQuantity('')
-      showMessage(
-        `Added ${created.quantity} ${created.item} at ${created.collectionPoint}.`
-      )
-      await loadStock({ silent: true })
     } catch (err) {
-      showMessage(err.message || 'Failed to add stock.', 'error')
-    } finally {
       setIsSubmitting(false)
+      showMessage(err.message || 'Failed to add stock.', 'error')
+      return
     }
+
+    setIsSubmitting(false)
+    setQuantity('')
+    setLocationForm(createEmptyLocationForm())
+    const refreshed = await loadStock({ silent: true, suppressError: true })
+    showMessage(
+      refreshed
+        ? `Added ${created.quantity} ${created.item} at ${created.collectionPoint}.`
+        : `Added ${created.quantity} ${created.item} at ${created.collectionPoint}, but refreshing the list failed. Please click Refresh.`
+    )
   }
 
-  // Start editing stock
-  function startEditing(stock) {
-    setEditingId(stock.id)
-    setEditQuantity(String(stock.quantity))
-    setMessage('')
-  }
-
-  // Save stock changes
-  async function saveEdit(id) {
-    const newQuantity = Number(editQuantity)
-
-    if (
-      !editQuantity ||
-      !Number.isInteger(newQuantity) ||
-      newQuantity <= 0 ||
-      newQuantity > MAX_QUANTITY
-    ) {
-      showMessage(
-        `Please enter a valid whole number between 1 and ${MAX_QUANTITY}.`,
-        'error'
-      )
-      return
-    }
-
-    const stockToEdit = stocks.find((stock) => stock.id === id)
-    if (!stockToEdit) {
-      showMessage('This stock record is no longer available. Refreshing list.', 'error')
-      setEditingId(null)
-      await loadStock({ silent: true })
-      return
-    }
-
-    const reservedQuantity = stockToEdit.quantity - stockToEdit.availableQuantity
-    if (newQuantity < reservedQuantity) {
-      showMessage(
-        `Total stock cannot be less than reserved stock (${reservedQuantity}).`,
-        'error'
-      )
-      return
-    }
-
+  // Save stock changes from EditStockDialog
+  async function handleSaveEdit(id, updates) {
     setSavingId(id)
     try {
-      // Send only total quantity; the backend preserves reserved stock and computes availableQuantity.
-      await updateStock(id, { quantity: newQuantity })
-      setEditingId(null)
-      setEditQuantity('')
-      showMessage('Stock quantity updated successfully.')
-      await loadStock({ silent: true })
+      // Send only total quantity; the backend preserves allocated/delivered quantities.
+      await updateStock(id, updates)
     } catch (err) {
-      if (err.status === 409) {
+      setSavingId(null)
+      if (err.status === 409 || err.status === 404) {
+        const refreshed = await loadStock({ silent: true, suppressError: true })
+        setEditingStockId(null)
         showMessage(
-          `${err.message} Refreshing latest stock records.`,
+          refreshed
+            ? `${err.message} Latest stock records have been refreshed.`
+            : `${err.message} (Automatic refresh failed; please click Refresh.)`,
           'error'
         )
-        await loadStock({ silent: true })
-      } else if (err.status === 404) {
-        showMessage(err.message || 'Stock record was not found.', 'error')
-        setEditingId(null)
-        await loadStock({ silent: true })
       } else {
         showMessage(err.message || 'Failed to update stock.', 'error')
       }
-    } finally {
-      setSavingId(null)
+      return
     }
+
+    setSavingId(null)
+    setEditingStockId(null)
+    const refreshed = await loadStock({ silent: true, suppressError: true })
+    showMessage(
+      refreshed
+        ? 'Stock quantity updated successfully.'
+        : 'Stock quantity updated, but refreshing the list failed. Please click Refresh.'
+    )
   }
 
-  // Cancel editing
-  function cancelEdit() {
-    setEditingId(null)
-    setEditQuantity('')
-  }
-
-  // Calculate total stock
+  // Calculate dashboard totals
   const totalStock = visibleStocks.reduce((sum, stock) => sum + stock.quantity, 0)
-
-  // Calculate available stock
   const availableStock = visibleStocks.reduce(
     (sum, stock) => sum + stock.availableQuantity,
+    0
+  )
+  const allocatedOrDeliveredTotal = visibleStocks.reduce(
+    (sum, stock) => sum + (stock.quantity - stock.availableQuantity),
     0
   )
 
@@ -253,6 +242,11 @@ function Collection() {
         <div className="shelter-stat">
           <h3>Available Stock</h3>
           <h2>{availableStock}</h2>
+        </div>
+
+        <div className="shelter-stat">
+          <h3>Allocated / Delivered</h3>
+          <h2>{allocatedOrDeliveredTotal}</h2>
         </div>
       </div>
 
@@ -306,6 +300,13 @@ function Collection() {
             {isSubmitting ? 'Adding...' : 'Add Stock'}
           </button>
         </form>
+
+        <LocationFields
+          idPrefix="collection-create-loc"
+          value={locationForm}
+          onChange={setLocationForm}
+          disabled={isSubmitting}
+        />
       </div>
 
       {/* Stock records */}
@@ -340,7 +341,7 @@ function Collection() {
           <p className="muted-note">No stock records available.</p>
         ) : (
           visibleStocks.map((stock) => {
-            const reservedQuantity = stock.quantity - stock.availableQuantity
+            const allocatedOrDelivered = stock.quantity - stock.availableQuantity
 
             return (
               <div className="need-card" key={stock.id}>
@@ -353,59 +354,37 @@ function Collection() {
                 </div>
 
                 <p>Collection Point: {stock.collectionPoint}</p>
+                <p>Total Stock: {stock.quantity}</p>
+                <p>Available Stock: {stock.availableQuantity}</p>
+                <p>Allocated / Delivered: {allocatedOrDelivered}</p>
 
-                {editingId === stock.id ? (
-                  <div className="edit-need-form">
-                    <label>
-                      Total Quantity
-
-                      <input
-                        type="number"
-                        min={Math.max(1, reservedQuantity)}
-                        max={MAX_QUANTITY}
-                        step="1"
-                        value={editQuantity}
-                        onChange={(e) => setEditQuantity(e.target.value)}
-                      />
-                    </label>
-
-                    <div className="edit-need-actions">
-                      <button
-                        type="button"
-                        onClick={() => saveEdit(stock.id)}
-                        disabled={savingId === stock.id}
-                      >
-                        {savingId === stock.id ? 'Saving...' : 'Save Changes'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={cancelEdit}
-                        disabled={savingId === stock.id}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <p>Total Stock: {stock.quantity}</p>
-                    <p>Available Stock: {stock.availableQuantity}</p>
-                    <p>Reserved Stock: {reservedQuantity}</p>
-
-                    <button
-                      type="button"
-                      onClick={() => startEditing(stock)}
-                    >
-                      Edit Stock
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  className="refresh-button"
+                  style={{ marginTop: '8px' }}
+                  onClick={() => {
+                    setMessage('')
+                    setEditingStockId(stock.id)
+                  }}
+                  disabled={savingId === stock.id}
+                >
+                  {savingId === stock.id ? 'Saving...' : 'Adjust Inventory'}
+                </button>
               </div>
             )
           })
         )}
       </div>
+
+      {editingStock && (
+        <EditStockDialog
+          key={editingStock.id}
+          stock={editingStock}
+          isSaving={savingId === editingStock.id}
+          onSave={handleSaveEdit}
+          onCancel={() => setEditingStockId(null)}
+        />
+      )}
     </div>
   )
 }

@@ -72,6 +72,100 @@ describe('frontend API service (createApiClient)', () => {
 
     await client.getHealth()
     assert.equal(calls[7].url, 'https://example.execute-api.ap-south-1.amazonaws.com/health')
+
+    await client.cancelClaim('claim-1')
+    assert.equal(calls[8].url, 'https://example.execute-api.ap-south-1.amazonaws.com/claims/claim-1')
+    assert.equal(calls[8].options.method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[8].options.body), { status: 'CANCELLED' })
+
+    await client.closeNeed('need-1')
+    assert.equal(calls[9].url, 'https://example.execute-api.ap-south-1.amazonaws.com/needs/need-1')
+    assert.equal(calls[9].options.method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[9].options.body), { isClosed: true })
+
+    await client.getShortageInsights()
+    assert.equal(calls[10].url, 'https://example.execute-api.ap-south-1.amazonaws.com/insights/shortages')
+
+    await client.getShortageInsights(15)
+    assert.equal(calls[11].url, 'https://example.execute-api.ap-south-1.amazonaws.com/insights/shortages?threshold=15')
+
+    await client.getActivity({ eventType: 'CLAIM_CREATED', limit: 10, entityId: '' })
+    assert.equal(
+      calls[12].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/activity?eventType=CLAIM_CREATED&limit=10'
+    )
+
+    await client.getNotifications({
+      recipientKey: 'ROLE:ALL_VOLUNTEERS',
+      unreadOnly: 'true',
+      limit: 5,
+      cursor: '',
+    })
+    assert.equal(
+      calls[13].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications?recipientKey=ROLE%3AALL_VOLUNTEERS&unreadOnly=true&limit=5'
+    )
+
+    await client.markNotificationRead('notif-1', {
+      recipientKey: 'ROLE:ALL_VOLUNTEERS',
+      createdAt: '2026-12-19T12:00:00.000Z',
+      isRead: true,
+    })
+    assert.equal(
+      calls[14].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/notif-1'
+    )
+    assert.equal(calls[14].options.method, 'PATCH')
+    assert.deepEqual(JSON.parse(calls[14].options.body), {
+      recipientKey: 'ROLE:ALL_VOLUNTEERS',
+      createdAt: '2026-12-19T12:00:00.000Z',
+      isRead: true,
+    })
+
+    await client.getMatchRecommendations({ item: 'BLANKETS', needId: 'need-1' })
+    assert.equal(
+      calls[15].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/recommendations/matches?item=BLANKETS&needId=need-1'
+    )
+
+    await client.getDeliveryRecommendations({ item: 'FOOD', limit: 5, lat: 28.61, lng: 77.2 })
+    assert.equal(
+      calls[16].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/recommendations/deliveries?item=FOOD&limit=5&lat=28.61&lng=77.2'
+    )
+
+    await client.getNotificationPreferences()
+    assert.equal(
+      calls[17].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/preferences'
+    )
+
+    await client.updateNotificationPreferences({ emailEnabled: false, categories: ['URGENT_NEED'] })
+    assert.equal(calls[18].options.method, 'PATCH')
+    assert.equal(
+      calls[18].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/preferences'
+    )
+
+    await client.subscribeExternalNotifications({ email: 'a@example.org', consentGiven: true })
+    assert.equal(calls[19].options.method, 'POST')
+    assert.equal(
+      calls[19].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/subscriptions'
+    )
+
+    await client.unsubscribeExternalNotifications()
+    assert.equal(calls[20].options.method, 'DELETE')
+    assert.equal(
+      calls[20].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/notifications/subscriptions'
+    )
+
+    await client.getImpactAnalytics({ item: 'BLANKETS', startDate: '2026-12-01', endDate: '' })
+    assert.equal(
+      calls[21].url,
+      'https://example.execute-api.ap-south-1.amazonaws.com/analytics/impact?item=BLANKETS&startDate=2026-12-01'
+    )
   })
 
   it('throws MISSING_API_URL when base URL is not configured', async () => {
@@ -151,5 +245,30 @@ describe('frontend API service (createApiClient)', () => {
       () => abortClient.getNeeds(),
       (err) => err.name === 'AbortError'
     )
+  })
+
+  it('attaches Authorization Bearer token and invokes onUnauthorized on 401', async () => {
+    let seenAuthHeader = null
+    let unauthorizedCalled = false
+    const client = createApiClient({
+      baseUrl: 'https://api.example.com',
+      getAccessToken: async () => 'test-access-token',
+      onUnauthorized: () => {
+        unauthorizedCalled = true
+      },
+      fetchImpl: async (_url, options) => {
+        seenAuthHeader = options.headers.Authorization
+        return mockResponse(401, {
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required.' },
+        })
+      },
+    })
+
+    await assert.rejects(
+      () => client.getNeeds(),
+      (err) => err.status === 401 && err.code === 'UNAUTHORIZED'
+    )
+    assert.equal(seenAuthHeader, 'Bearer test-access-token')
+    assert.equal(unauthorizedCalled, true)
   })
 })

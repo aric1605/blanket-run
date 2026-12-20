@@ -1,11 +1,32 @@
 import { randomBytes } from "node:crypto";
 import {
   GetCommand,
-  PutCommand,
   ScanCommand,
-  UpdateCommand,
+  TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { docClient, TABLES } from "../db.mjs";
+import {
+  buildActivityEvent,
+  buildActivityPutTransactItem,
+} from "../utils/activity.mjs";
+import {
+  canMutateOwnedRecord,
+  findDisallowedOwnershipField,
+  forbidden,
+  isAdmin,
+  requireAuth,
+} from "../utils/auth.mjs";
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  getStockLevelStatus,
+} from "../utils/inventoryIntelligence.mjs";
+import { publishExternalNotificationForEvent } from "../utils/sns.mjs";
+import { locationsEqual, validateLocation } from "../utils/location.mjs";
+import {
+  applyLocationPrivacy,
+  loadLinkedEntityIdsForVolunteer,
+  stripPrivateOwnershipFields,
+} from "../utils/privacy.mjs";
 import {
   badRequest,
   conflict,
@@ -21,7 +42,14 @@ import {
   validateQuantity,
 } from "../utils/validation.mjs";
 
-const ALLOWED_PATCH_FIELDS = new Set(["quantity"]);
+const ALLOWED_PATCH_FIELDS = new Set(["quantity", "location"]);
+
+function isTransactionConflict(err) {
+  return (
+    err?.name === "TransactionCanceledException" ||
+    err?.name === "TransactionConflictException"
+  );
+}
 
 function sortStock(items) {
   return [...items].sort((a, b) => {
@@ -39,7 +67,47 @@ function generateStockId() {
   return `stock-${randomBytes(4).toString("hex")}`;
 }
 
-export async function listStock() {
+async function readStockAfterCommit(id, fallback) {
+  try {
+    const latestRes = await docClient.send(
+      new GetCommand({
+        TableName: TABLES.STOCK,
+        Key: { id },
+        ConsistentRead: true,
+      })
+    );
+    if (latestRes.Item) {
+      return { item: latestRes.Item, isEstimated: false };
+    }
+  } catch (err) {
+    console.warn(`Post-commit read failed for stock '${id}':`, err?.name || err);
+  }
+  return { item: fallback, isEstimated: true };
+}
+
+function buildStockMutationResponse(readResult) {
+  const payload = { ...readResult.item };
+  if (readResult.isEstimated) {
+    payload.isEstimated = true;
+    payload.refreshRecommended = true;
+  }
+  return ok(payload);
+}
+
+function buildUpdateExpression(setParts, removeParts) {
+  const clauses = [];
+  if (setParts.length > 0) clauses.push(`SET ${setParts.join(", ")}`);
+  if (removeParts.length > 0) clauses.push(`REMOVE ${removeParts.join(", ")}`);
+  return clauses.join(" ");
+}
+
+export async function listStock({ auth } = {}) {
+  const authCheck = requireAuth(auth);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const viewer = authCheck.user;
+
   const items = [];
   let exclusiveStartKey;
 
@@ -56,15 +124,41 @@ export async function listStock() {
     exclusiveStartKey = result.LastEvaluatedKey;
   } while (exclusiveStartKey);
 
-  return ok({ stock: sortStock(items) });
+  let linkedStockIds = null;
+  if (viewer && !isAdmin(viewer)) {
+    const linked = await loadLinkedEntityIdsForVolunteer(viewer);
+    linkedStockIds = linked.stockIds;
+  }
+
+  const formatted = sortStock(items).map((item) => {
+    if (!viewer) return item;
+    const redacted = applyLocationPrivacy(item, viewer, linkedStockIds);
+    return isAdmin(viewer) ? redacted : stripPrivateOwnershipFields(redacted);
+  });
+
+  return ok({ stock: formatted });
 }
 
-export async function createStock({ event }) {
+export async function createStock({ event, auth }) {
+  const authCheck = requireAuth(auth, ["COLLECTION", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+
   const bodyResult = parseJsonBody(event);
   if (!bodyResult.ok) {
     return badRequest(bodyResult.error.code, bodyResult.error.message);
   }
   const body = bodyResult.value;
+
+  const disallowedOwnerField = findDisallowedOwnershipField(body);
+  if (disallowedOwnerField) {
+    return badRequest(
+      "INVALID_FIELD",
+      `Field '${disallowedOwnerField}' cannot be supplied by the client.`
+    );
+  }
 
   const pointResult = validateNonEmptyString(body.collectionPoint, "collectionPoint");
   if (!pointResult.ok) {
@@ -81,6 +175,11 @@ export async function createStock({ event }) {
     return badRequest(quantityResult.error.code, quantityResult.error.message);
   }
 
+  const locationResult = validateLocation(body.location);
+  if (!locationResult.ok) {
+    return badRequest(locationResult.error.code, locationResult.error.message);
+  }
+
   const now = new Date().toISOString();
   const stockItem = {
     id: generateStockId(),
@@ -88,22 +187,57 @@ export async function createStock({ event }) {
     item: itemResult.value,
     quantity: quantityResult.value,
     availableQuantity: quantityResult.value,
+    ...(locationResult.value ? { location: locationResult.value } : {}),
+    ...(actor ? { ownerUserId: actor.userId, ownerDisplayName: actor.displayName } : {}),
     createdAt: now,
     updatedAt: now,
   };
 
+  const activityEvent = buildActivityEvent({
+    eventType: "STOCK_ADDED",
+    entityType: "STOCK",
+    entityId: stockItem.id,
+    createdAt: now,
+    ownership: actor ? { ownerUserId: actor.userId } : {},
+    metadata: {
+      collectionPoint: stockItem.collectionPoint,
+      item: stockItem.item,
+      quantity: stockItem.quantity,
+    },
+  });
+
   try {
     await docClient.send(
-      new PutCommand({
-        TableName: TABLES.STOCK,
-        Item: stockItem,
-        ConditionExpression: "attribute_not_exists(#id)",
-        ExpressionAttributeNames: { "#id": "id" },
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Put: {
+              TableName: TABLES.STOCK,
+              Item: stockItem,
+              ConditionExpression: "attribute_not_exists(#id)",
+              ExpressionAttributeNames: { "#id": "id" },
+            },
+          },
+          buildActivityPutTransactItem(activityEvent),
+        ],
       })
     );
   } catch (err) {
-    if (err?.name === "ConditionalCheckFailedException") {
-      return conflict("DUPLICATE_ID", "Stock ID conflict. Please retry.");
+    if (isTransactionConflict(err)) {
+      const reasons = err.CancellationReasons || [];
+      if (reasons[1]?.Code === "ConditionalCheckFailed") {
+        return conflict(
+          "ACTIVITY_CONFLICT",
+          "Activity event could not be recorded due to a conflict. Please retry."
+        );
+      }
+      if (reasons[0]?.Code === "ConditionalCheckFailed") {
+        return conflict("DUPLICATE_ID", "Stock ID conflict. Please retry.");
+      }
+      return conflict(
+        "CONFLICT",
+        "Stock could not be created due to a concurrent update. Please retry."
+      );
     }
     throw err;
   }
@@ -111,7 +245,14 @@ export async function createStock({ event }) {
   return created(stockItem);
 }
 
-export async function updateStock({ event, params }) {
+export async function updateStock({ event, params, auth }) {
+  const authCheck = requireAuth(auth, ["COLLECTION", "ADMIN"]);
+  if (!authCheck.ok) {
+    return authCheck.response;
+  }
+  const actor = authCheck.user;
+  const requireOwnershipCondition = Boolean(actor && !isAdmin(actor));
+
   const idResult = validateId(params?.id, "id");
   if (!idResult.ok) {
     return badRequest(idResult.error.code, idResult.error.message);
@@ -126,28 +267,42 @@ export async function updateStock({ event, params }) {
 
   const keys = Object.keys(body);
   if (keys.length === 0) {
-    return badRequest("NO_UPDATES", "quantity must be provided.");
+    return badRequest("NO_UPDATES", "At least one of quantity or location must be provided.");
   }
 
   const disallowedKey = keys.find((key) => !ALLOWED_PATCH_FIELDS.has(key));
   if (disallowedKey) {
     return badRequest(
       "INVALID_FIELD",
-      `Field '${disallowedKey}' cannot be updated. Allowed fields: quantity.`
+      `Field '${disallowedKey}' cannot be updated. Allowed fields: quantity, location.`
     );
   }
 
-  if (body.quantity === undefined) {
-    return badRequest("NO_UPDATES", "quantity must be provided.");
+  const hasQuantity = body.quantity !== undefined;
+  const hasLocation = body.location !== undefined;
+
+  if (!hasQuantity && !hasLocation) {
+    return badRequest("NO_UPDATES", "At least one of quantity or location must be provided.");
   }
 
-  const quantityResult = validateQuantity(body.quantity, "quantity");
-  if (!quantityResult.ok) {
-    return badRequest(quantityResult.error.code, quantityResult.error.message);
+  let newQuantity;
+  if (hasQuantity) {
+    const quantityResult = validateQuantity(body.quantity, "quantity");
+    if (!quantityResult.ok) {
+      return badRequest(quantityResult.error.code, quantityResult.error.message);
+    }
+    newQuantity = quantityResult.value;
   }
-  const newQuantity = quantityResult.value;
 
-  // Read current item so we can return accurate 404/409 errors and compute quantity delta.
+  let newLocation;
+  if (hasLocation) {
+    const locationResult = validateLocation(body.location);
+    if (!locationResult.ok) {
+      return badRequest(locationResult.error.code, locationResult.error.message);
+    }
+    newLocation = locationResult.value;
+  }
+
   const existingResult = await docClient.send(
     new GetCommand({
       TableName: TABLES.STOCK,
@@ -159,19 +314,35 @@ export async function updateStock({ event, params }) {
   if (!existing) {
     return notFound("STOCK_NOT_FOUND", `Stock '${id}' was not found.`);
   }
+  if (actor && !canMutateOwnedRecord(actor, existing.ownerUserId)) {
+    return forbidden("You do not have permission to update this stock record.");
+  }
 
-  const reservedQuantity = existing.quantity - existing.availableQuantity;
-  if (newQuantity < reservedQuantity) {
+  if (existing.availableQuantity < 0 || existing.availableQuantity > existing.quantity) {
     return conflict(
-      "INVALID_QUANTITY_REDUCTION",
-      `Cannot reduce quantity below reserved quantity (${reservedQuantity}).`
+      "INVALID_QUANTITY_INVARIANT",
+      "Cannot edit stock because availableQuantity is out of bounds."
     );
   }
 
-  const now = new Date().toISOString();
-  const delta = newQuantity - existing.quantity;
+  const allocatedOrDelivered = existing.quantity - existing.availableQuantity;
+  if (hasQuantity && newQuantity < allocatedOrDelivered) {
+    return conflict(
+      "INVALID_QUANTITY_REDUCTION",
+      `Cannot reduce quantity below allocated/delivered quantity (${allocatedOrDelivered}).`
+    );
+  }
 
+  const delta = hasQuantity ? newQuantity - existing.quantity : 0;
+  const locationChanged = hasLocation && !locationsEqual(existing.location, newLocation);
+
+  if (delta === 0 && !locationChanged) {
+    return ok(existing);
+  }
+
+  const now = new Date().toISOString();
   const setParts = ["#updatedAt = :updatedAt"];
+  const removeParts = [];
   const conditionParts = [
     "attribute_exists(#id)",
     "#quantity = :expectedQuantity",
@@ -185,15 +356,32 @@ export async function updateStock({ event, params }) {
     ":expectedQuantity": existing.quantity,
     ":updatedAt": now,
   };
+  if (requireOwnershipCondition) {
+    conditionParts.push("#ownerUserId = :actorUserId");
+    exprNames["#ownerUserId"] = "ownerUserId";
+    exprValues[":actorUserId"] = actor.userId;
+  }
+
+  if (locationChanged) {
+    exprNames["#location"] = "location";
+    if (newLocation === null) {
+      removeParts.push("#location");
+    } else {
+      setParts.push("#location = :location");
+      exprValues[":location"] = newLocation;
+    }
+  }
 
   if (delta > 0) {
     setParts.push(
       "#quantity = :newQuantity",
       "#availableQuantity = #availableQuantity + :delta"
     );
+    conditionParts.push("#availableQuantity >= :zero");
     exprNames["#availableQuantity"] = "availableQuantity";
     exprValues[":newQuantity"] = newQuantity;
     exprValues[":delta"] = delta;
+    exprValues[":zero"] = 0;
   } else if (delta < 0) {
     const decrease = -delta;
     setParts.push(
@@ -206,40 +394,71 @@ export async function updateStock({ event, params }) {
     exprValues[":decrease"] = decrease;
   }
 
+  const activityEvent = buildActivityEvent({
+    eventType: "STOCK_UPDATED",
+    entityType: "STOCK",
+    entityId: id,
+    createdAt: now,
+    ownership: existing.ownerUserId ? { ownerUserId: existing.ownerUserId } : {},
+    metadata: {
+      collectionPoint: existing.collectionPoint,
+      item: existing.item,
+      ...(delta !== 0
+        ? { previousQuantity: existing.quantity, quantity: newQuantity, delta }
+        : {}),
+    },
+  });
+
   try {
-    const updated = await docClient.send(
-      new UpdateCommand({
-        TableName: TABLES.STOCK,
-        Key: { id },
-        UpdateExpression: `SET ${setParts.join(", ")}`,
-        ConditionExpression: conditionParts.join(" AND "),
-        ExpressionAttributeNames: exprNames,
-        ExpressionAttributeValues: exprValues,
-        ReturnValues: "ALL_NEW",
+    await docClient.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: TABLES.STOCK,
+              Key: { id },
+              UpdateExpression: buildUpdateExpression(setParts, removeParts),
+              ConditionExpression: conditionParts.join(" AND "),
+              ExpressionAttributeNames: exprNames,
+              ExpressionAttributeValues: exprValues,
+            },
+          },
+          buildActivityPutTransactItem(activityEvent),
+        ],
       })
     );
-    return ok(updated.Attributes);
   } catch (err) {
-    if (err?.name !== "ConditionalCheckFailedException") {
+    if (!isTransactionConflict(err)) {
       throw err;
     }
 
-    // Re-read once to classify the concurrent change accurately.
+    const reasons = err.CancellationReasons || [];
+    if (reasons[1]?.Code === "ConditionalCheckFailed") {
+      return conflict(
+        "ACTIVITY_CONFLICT",
+        "Activity event could not be recorded due to a conflict. Please retry."
+      );
+    }
+
     const latestResult = await docClient.send(
       new GetCommand({
         TableName: TABLES.STOCK,
         Key: { id },
+        ConsistentRead: true,
       })
     );
     const latest = latestResult.Item;
     if (!latest) {
       return notFound("STOCK_NOT_FOUND", `Stock '${id}' was not found.`);
     }
-    const latestReserved = latest.quantity - latest.availableQuantity;
-    if (newQuantity < latestReserved) {
+    if (actor && !canMutateOwnedRecord(actor, latest.ownerUserId)) {
+      return forbidden("You do not have permission to update this stock record.");
+    }
+    const latestAllocatedOrDelivered = latest.quantity - latest.availableQuantity;
+    if (hasQuantity && newQuantity < latestAllocatedOrDelivered) {
       return conflict(
         "INVALID_QUANTITY_REDUCTION",
-        `Cannot reduce quantity below reserved quantity (${latestReserved}).`
+        `Cannot reduce quantity below allocated/delivered quantity (${latestAllocatedOrDelivered}).`
       );
     }
     return conflict(
@@ -247,4 +466,38 @@ export async function updateStock({ event, params }) {
       "Stock was modified concurrently. Please retry."
     );
   }
+
+  const fallbackUpdated = {
+    ...existing,
+    quantity: hasQuantity ? newQuantity : existing.quantity,
+    availableQuantity: existing.availableQuantity + delta,
+    updatedAt: now,
+  };
+  if (locationChanged) {
+    if (newLocation === null) {
+      delete fallbackUpdated.location;
+    } else {
+      fallbackUpdated.location = newLocation;
+    }
+  }
+  const readResult = await readStockAfterCommit(id, fallbackUpdated);
+  if (delta < 0) {
+    const updatedAvail = Math.max(0, Number(readResult.item.availableQuantity) || 0);
+    const prevStatus = getStockLevelStatus(existing.availableQuantity, DEFAULT_LOW_STOCK_THRESHOLD);
+    const nextStatus = getStockLevelStatus(updatedAvail, DEFAULT_LOW_STOCK_THRESHOLD);
+    if (nextStatus !== "SUFFICIENT" && nextStatus !== prevStatus) {
+      await publishExternalNotificationForEvent({
+        category: "STOCK_SHORTAGE",
+        eventId: activityEvent.id,
+        event: {
+          metadata: {
+            item: existing.item,
+            availableQuantity: updatedAvail,
+            status: nextStatus,
+          },
+        },
+      });
+    }
+  }
+  return buildStockMutationResponse(readResult);
 }

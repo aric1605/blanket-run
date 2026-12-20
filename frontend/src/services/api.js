@@ -12,7 +12,15 @@ function defaultErrorMessage(status) {
   return `Request failed with status ${status}.`
 }
 
-export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...args) } = {}) {
+export function createApiClient({
+  baseUrl,
+  fetchImpl = (...args) => fetch(...args),
+  getAccessToken = null,
+  onUnauthorized = null,
+} = {}) {
+  let tokenProvider = getAccessToken
+  let unauthorizedHandler = onUnauthorized
+
   async function apiRequest(endpoint, options = {}) {
     const resolvedBaseUrl = normalizeBaseUrl(baseUrl)
     if (!resolvedBaseUrl) {
@@ -27,6 +35,12 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
     const headers = { ...options.headers }
     if (options.body !== undefined && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json'
+    }
+    if (tokenProvider && !headers.Authorization) {
+      const token = await tokenProvider()
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
     }
 
     let response
@@ -61,6 +75,9 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
     }
 
     if (!response.ok) {
+      if (response.status === 401 && unauthorizedHandler) {
+        unauthorizedHandler()
+      }
       const error = new Error(
         data?.error?.message || defaultErrorMessage(response.status)
       )
@@ -95,6 +112,12 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         ...options,
         method: 'PATCH',
         body: JSON.stringify(updates),
+      }),
+    closeNeed: (id, options) =>
+      apiRequest(`/needs/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify({ isClosed: true }),
       }),
 
     // STOCK
@@ -132,6 +155,110 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         method: 'PATCH',
         body: JSON.stringify(updates),
       }),
+    cancelClaim: (id, options) =>
+      apiRequest(`/claims/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'CANCELLED' }),
+      }),
+
+    // INSIGHTS
+    getShortageInsights: (threshold, options) => {
+      const hasThreshold = threshold !== undefined && threshold !== null && threshold !== ''
+      const query = hasThreshold ? `?threshold=${encodeURIComponent(threshold)}` : ''
+      return apiRequest(`/insights/shortages${query}`, options)
+    },
+
+    // ACTIVITY
+    getActivity: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/activity${queryString ? `?${queryString}` : ''}`, options)
+    },
+
+    // NOTIFICATIONS
+    getNotifications: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/notifications${queryString ? `?${queryString}` : ''}`, options)
+    },
+    markNotificationRead: (id, payload, options) =>
+      apiRequest(`/notifications/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+
+    // RECOMMENDATIONS
+    getMatchRecommendations: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/recommendations/matches${queryString ? `?${queryString}` : ''}`, options)
+    },
+    getDeliveryRecommendations: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/recommendations/deliveries${queryString ? `?${queryString}` : ''}`, options)
+    },
+
+    // SNS EXTERNAL NOTIFICATION PREFERENCES (Phase 16)
+    getNotificationPreferences: (options) =>
+      apiRequest('/notifications/preferences', options),
+    updateNotificationPreferences: (payload, options) =>
+      apiRequest('/notifications/preferences', {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    subscribeExternalNotifications: (payload, options) =>
+      apiRequest('/notifications/subscriptions', {
+        ...options,
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    unsubscribeExternalNotifications: (options) =>
+      apiRequest('/notifications/subscriptions', {
+        ...options,
+        method: 'DELETE',
+      }),
+
+    // IMPACT ANALYTICS (Phase 17)
+    getImpactAnalytics: (params = {}, options) => {
+      const search = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && String(value).trim() !== '') {
+          search.set(key, String(value).trim())
+        }
+      }
+      const queryString = search.toString()
+      return apiRequest(`/analytics/impact${queryString ? `?${queryString}` : ''}`, options)
+    },
+    setAuthTokenProvider: (provider) => {
+      tokenProvider = typeof provider === 'function' ? provider : null
+    },
+    setUnauthorizedHandler: (handler) => {
+      unauthorizedHandler = typeof handler === 'function' ? handler : null
+    },
   }
 }
 
@@ -140,14 +267,29 @@ const defaultClient = createApiClient({
 })
 
 export const {
+  setAuthTokenProvider,
+  setUnauthorizedHandler,
   getHealth,
   getNeeds,
   createNeed,
   updateNeed,
+  closeNeed,
   getStock,
   createStock,
   updateStock,
   getClaims,
   createClaim,
   updateClaim,
+  cancelClaim,
+  getShortageInsights,
+  getActivity,
+  getNotifications,
+  markNotificationRead,
+  getMatchRecommendations,
+  getDeliveryRecommendations,
+  getNotificationPreferences,
+  updateNotificationPreferences,
+  subscribeExternalNotifications,
+  unsubscribeExternalNotifications,
+  getImpactAnalytics,
 } = defaultClient

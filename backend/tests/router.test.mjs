@@ -56,6 +56,9 @@ describe("db and utils foundation", () => {
       NEEDS: "BlanketRun-Needs",
       STOCK: "BlanketRun-Stock",
       CLAIMS: "BlanketRun-Claims",
+      ACTIVITY: "BlanketRun-Activity",
+      NOTIFICATIONS: "BlanketRun-Notifications",
+      NOTIFICATION_PREFERENCES: "BlanketRun-NotificationPreferences",
     });
     assert.ok(Object.isFrozen(TABLES));
     assert.throws(() => {
@@ -142,21 +145,24 @@ describe("Lambda HTTP API v2.0 router", () => {
   it("matches parameterized routes and URL-decodes path params", async () => {
     const seenIds = [];
     mock.method(docClient, "send", async (command) => {
-      seenIds.push(command.input.Key.id);
-      return {
-        Attributes: {
-          id: command.input.Key.id,
-          shelterName: "Hope Shelter",
-          item: "BLANKETS",
-          quantity: 40,
-          allocatedQuantity: 0,
-          remainingQuantity: 40,
-          deliveredQuantity: 0,
-          urgency: "LOW",
-          createdAt: "2026-12-19T10:00:00.000Z",
-          updatedAt: "2026-12-19T10:05:00.000Z",
-        },
-      };
+      if (command.input?.Key?.id) {
+        seenIds.push(command.input.Key.id);
+        return {
+          Item: {
+            id: command.input.Key.id,
+            shelterName: "Hope Shelter",
+            item: "BLANKETS",
+            quantity: 40,
+            allocatedQuantity: 0,
+            remainingQuantity: 40,
+            deliveredQuantity: 0,
+            urgency: "LOW",
+            createdAt: "2026-12-19T10:00:00.000Z",
+            updatedAt: "2026-12-19T10:05:00.000Z",
+          },
+        };
+      }
+      return {};
     });
 
     const res = await handler(
