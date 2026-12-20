@@ -1,0 +1,146 @@
+
+.notification-container {
+  position: relative;
+}
+
+.notification-bell {
+  position: relative;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 22px;
+  padding: 8px;
+  border-radius: 50%;
+}
+
+.notification-bell:hover {
+  background: #f0f0f0;
+}
+
+.bell-icon {
+  display: block;
+}
+
+.notification-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  background: #dc3545;
+  color: white;
+  border-radius: 50%;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: bold;
+}
+
+.notification-panel {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  width: 360px;
+  max-height: 480px;
+  overflow-y: auto;
+  background: white;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  box-shadow: 0 8px 25px rgba(0, 0, 0, 0.12);
+  z-index: 1000;
+}
+
+.notification-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 15px;
+  border-bottom: 1px solid #eee;
+}
+
+.notification-header h3 {
+  margin: 0;
+}
+
+.notification-close {
+  border: none;
+  background: transparent;
+  font-size: 23px;
+  cursor: pointer;
+}
+
+.notification-item {
+  padding: 14px 15px;
+  border-bottom: 1px solid #eee;
+}
+
+.notification-item.unread {
+  background: #f0f7ff;
+}
+
+.notification-item h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.notification-item p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: #555;
+}
+
+.notification-item small {
+  color: #888;
+  font-size: 11px;
+}
+
+.mark-read-button,
+.notification-refresh {
+  margin-top: 10px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 5px;
+  background: #e8eefc;
+  color: #2452a3;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.mark-read-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.notification-message {
+  padding: 20px;
+  text-align: center;
+  color: #777;
+  font-size: 13px;
+}
+
+.notification-error {
+  padding: 15px;
+  color: #b42318;
+  font-size: 13px;
+}
+
+.notification-error button {
+  cursor: pointer;
+}
+
+.notification-refresh {
+  display: block;
+  margin: 12px auto;
+}
+
+@media (max-width: 480px) {
+  .notification-panel {
+    position: fixed;
+    top: 70px;
+    right: 10px;
+    left: 10px;
+    width: auto;
+  }
+}

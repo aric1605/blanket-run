@@ -13,7 +13,15 @@ function defaultErrorMessage(status) {
   return `Request failed with status ${status}.`
 }
 
-export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...args) } = {}) {
+export function createApiClient({
+  baseUrl,
+  fetchImpl = (...args) => fetch(...args),
+  getAccessToken = null,
+  onUnauthorized = null,
+} = {}) {
+  let tokenProvider = getAccessToken
+  let unauthorizedHandler = onUnauthorized
+
   async function apiRequest(endpoint, options = {}) {
     const resolvedBaseUrl = normalizeBaseUrl(baseUrl)
 
@@ -25,20 +33,34 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
       throw configError
     }
 
-    const normalizedEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
+    const normalizedEndpoint = endpoint.startsWith('/')
+      ? endpoint
+      : `/${endpoint}`
+
     const headers = { ...options.headers }
 
     if (options.body !== undefined && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json'
     }
 
+    // Attach authentication token when an auth provider is configured.
+    if (tokenProvider && !headers.Authorization) {
+      const token = await tokenProvider()
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
+    }
+
     let response
 
     try {
-      response = await fetchImpl(`${resolvedBaseUrl}${normalizedEndpoint}`, {
-        ...options,
-        headers,
-      })
+      response = await fetchImpl(
+        `${resolvedBaseUrl}${normalizedEndpoint}`,
+        {
+          ...options,
+          headers,
+        }
+      )
     } catch (err) {
       if (err?.name === 'AbortError') {
         throw err
@@ -66,6 +88,10 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
     }
 
     if (!response.ok) {
+      if (response.status === 401 && unauthorizedHandler) {
+        unauthorizedHandler()
+      }
+
       const error = new Error(
         data?.error?.message || defaultErrorMessage(response.status)
       )
@@ -93,12 +119,14 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
 
     // NEEDS
     getNeeds: (options) => apiRequest('/needs', options),
+
     createNeed: (need, options) =>
       apiRequest('/needs', {
         ...options,
         method: 'POST',
         body: JSON.stringify(need),
       }),
+
     updateNeed: (id, updates, options) =>
       apiRequest(`/needs/${encodeURIComponent(id)}`, {
         ...options,
@@ -108,12 +136,14 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
 
     // STOCK
     getStock: (options) => apiRequest('/stock', options),
+
     createStock: (stock, options) =>
       apiRequest('/stock', {
         ...options,
         method: 'POST',
         body: JSON.stringify(stock),
       }),
+
     updateStock: (id, updates, options) =>
       apiRequest(`/stock/${encodeURIComponent(id)}`, {
         ...options,
@@ -125,6 +155,7 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
     getShortageInsights: (threshold, options) => {
       const hasThreshold =
         threshold !== undefined && threshold !== null && threshold !== ''
+
       const query = hasThreshold
         ? `?threshold=${encodeURIComponent(threshold)}`
         : ''
@@ -136,18 +167,21 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
     getClaims: (volunteerName, options) => {
       const trimmed =
         typeof volunteerName === 'string' ? volunteerName.trim() : ''
+
       const query = trimmed
         ? `?volunteerName=${encodeURIComponent(trimmed)}`
         : ''
 
       return apiRequest(`/claims${query}`, options)
     },
+
     createClaim: (claim, options) =>
       apiRequest('/claims', {
         ...options,
         method: 'POST',
         body: JSON.stringify(claim),
       }),
+
     updateClaim: (id, updates, options) =>
       apiRequest(`/claims/${encodeURIComponent(id)}`, {
         ...options,
@@ -176,6 +210,45 @@ export function createApiClient({ baseUrl, fetchImpl = (...args) => fetch(...arg
         options
       )
     },
+
+    // NOTIFICATIONS — SPRINT 7
+    getNotifications: (params = {}, options) => {
+      const search = new URLSearchParams()
+
+      for (const [key, value] of Object.entries(params)) {
+        if (
+          value !== undefined &&
+          value !== null &&
+          String(value).trim() !== ''
+        ) {
+          search.set(key, String(value).trim())
+        }
+      }
+
+      const queryString = search.toString()
+
+      return apiRequest(
+        `/notifications${queryString ? `?${queryString}` : ''}`,
+        options
+      )
+    },
+
+    markNotificationRead: (id, payload, options) =>
+      apiRequest(`/notifications/${encodeURIComponent(id)}`, {
+        ...options,
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+
+    // AUTHENTICATION CONFIGURATION
+    setAuthTokenProvider: (provider) => {
+      tokenProvider = typeof provider === 'function' ? provider : null
+    },
+
+    setUnauthorizedHandler: (handler) => {
+      unauthorizedHandler =
+        typeof handler === 'function' ? handler : null
+    },
   }
 }
 
@@ -196,4 +269,12 @@ export const {
   createClaim,
   updateClaim,
   getActivity,
+
+  // Sprint 7
+  getNotifications,
+  markNotificationRead,
+
+  // Authentication
+  setAuthTokenProvider,
+  setUnauthorizedHandler,
 } = defaultClient

@@ -6,6 +6,7 @@ import Shelter from './pages/Shelter'
 import Collection from './pages/Collection'
 import Volunteer from './pages/Volunteer'
 import ActivityHistory from './pages/ActivityHistory'
+import NotificationBell from './components/notifications/NotificationBell'
 
 function App() {
   const [activePage, setActivePage] = useState('Overview')
@@ -42,7 +43,11 @@ function App() {
       <main className="main-content">
         <header>
           <h2>{activePage}</h2>
-          <span>Demo Environment</span>
+
+          <div className="header-actions">
+            <span>Demo Environment</span>
+            <NotificationBell />
+          </div>
         </header>
 
         <section className="content">
